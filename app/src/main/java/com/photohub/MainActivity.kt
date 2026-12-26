@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -134,6 +133,7 @@ import com.photohub.core.settings.AppPreferences
 import com.photohub.core.settings.DeviceRole
 import com.photohub.hub.gallery.MediaFilter
 import com.photohub.hub.gallery.TabletGalleryView
+import com.photohub.sender.ClientTransferManager
 import com.photohub.sender.client.HubMediaClient
 import com.photohub.ui.screens.RemoteGalleryScreen
 import com.photohub.ui.screens.RoleSelectionScreen
@@ -143,9 +143,7 @@ import com.photohub.ui.util.OrientationMode
 import com.photohub.ui.util.applyOrientationMode
 import com.photohub.ui.util.findActivity
 import com.photohub.ui.util.toggleLandscapePortrait
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -164,7 +162,8 @@ class MainActivity : ComponentActivity() {
             PhotoHubTheme {
                 PhotoHubRootScreen(
                     appPreferences = app.appPreferences,
-                    hubController = app.hubController
+                    hubController = app.hubController,
+                    transferManager = app.transferManager
                 )
             }
         }
@@ -189,7 +188,8 @@ private enum class ClientTab(val label: String) {
 @Composable
 fun PhotoHubRootScreen(
     appPreferences: AppPreferences,
-    hubController: HubController
+    hubController: HubController,
+    transferManager: ClientTransferManager
 ) {
     val deviceRole by appPreferences.deviceRole.collectAsState()
     val deviceName by appPreferences.deviceName.collectAsState()
@@ -199,6 +199,11 @@ fun PhotoHubRootScreen(
     val localIp by hubController.localIp.collectAsState()
     val hubError by hubController.lastError.collectAsState()
     val mediaItems by hubController.mediaScanner.mediaItems.collectAsState()
+    val isUploading by transferManager.isTransferring.collectAsState()
+    val uploadIndex by transferManager.currentFileIndex.collectAsState()
+    val uploadTotal by transferManager.totalFilesCount.collectAsState()
+    val uploadProgress by transferManager.progressFraction.collectAsState()
+    val uploadSpeed by transferManager.currentSpeedText.collectAsState()
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -495,43 +500,92 @@ fun PhotoHubRootScreen(
                         )
                     }
                 } else {
-                    when (activeClientTab) {
-                        ClientTab.SEND -> PhoneSenderScreen(
-                            initialManualIp = connectedClientIp,
-                            onTargetHubChanged = { ip, port ->
-                                connectedClientIp = ip
-                                connectedClientPort = port
-                                if (ip.isNotBlank()) appPreferences.setLastServerIp(ip)
-                            },
-                            onOpenRemoteGallery = { clientTab = ClientTab.BROWSE }
-                        )
-                        ClientTab.BROWSE -> RemoteGalleryScreen(
-                            serverIp = connectedClientIp,
-                            serverPort = connectedClientPort,
-                            orientationMode = orientationMode,
-                            selectedIndex = selectedRemoteViewerIndex,
-                            onSelectedIndexChange = { selectedRemoteViewerIndex = it },
-                            activeFilter = activeFilter,
-                            onActiveFilterChange = { activeFilter = it },
-                            onRotateScreen = onRotateClick,
-                            onSetOrientationMode = onSetOrientationMode,
-                            onGoToSendTab = { clientTab = ClientTab.SEND }
-                        )
-                        ClientTab.SETTINGS -> SettingsScreen(
-                            currentRole = activeRole,
-                            deviceName = deviceName,
-                            orientationMode = orientationMode,
-                            isHubRunning = isHubRunning,
-                            localIp = localIp,
-                            hubPort = hubController.port,
-                            vaultPath = hubController.storageDir.absolutePath,
-                            isolateByClientIp = isolateByClientIp,
-                            onIsolateByClientIpChange = { appPreferences.setIsolateByClientIp(it) },
-                            onChangeRole = onChangeRole,
-                            onSaveDeviceName = { appPreferences.setDeviceName(it) },
-                            onOrientationModeChange = onSetOrientationMode,
-                            onToggleHub = onToggleHub
-                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Mini live upload banner while user browses other tabs
+                        AnimatedVisibility(visible = isUploading && activeClientTab != ClientTab.SEND) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { clientTab = ClientTab.SEND }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (uploadTotal > 0) "Uploading $uploadIndex / $uploadTotal" else "Uploading…",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append("${(uploadProgress * 100).toInt()}%")
+                                                if (uploadSpeed.isNotBlank()) append(" • $uploadSpeed")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { uploadProgress.coerceIn(0f, 1f) },
+                                        strokeCap = StrokeCap.Round,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(CircleShape)
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (activeClientTab) {
+                                ClientTab.SEND -> PhoneSenderScreen(
+                                    transferManager = transferManager,
+                                    initialManualIp = connectedClientIp,
+                                    onTargetHubChanged = { ip, port ->
+                                        connectedClientIp = ip
+                                        connectedClientPort = port
+                                        if (ip.isNotBlank()) appPreferences.setLastServerIp(ip)
+                                    },
+                                    onOpenRemoteGallery = { clientTab = ClientTab.BROWSE }
+                                )
+                                ClientTab.BROWSE -> RemoteGalleryScreen(
+                                    serverIp = connectedClientIp,
+                                    serverPort = connectedClientPort,
+                                    orientationMode = orientationMode,
+                                    selectedIndex = selectedRemoteViewerIndex,
+                                    onSelectedIndexChange = { selectedRemoteViewerIndex = it },
+                                    activeFilter = activeFilter,
+                                    onActiveFilterChange = { activeFilter = it },
+                                    onRotateScreen = onRotateClick,
+                                    onSetOrientationMode = onSetOrientationMode,
+                                    onGoToSendTab = { clientTab = ClientTab.SEND }
+                                )
+                                ClientTab.SETTINGS -> SettingsScreen(
+                                    currentRole = activeRole,
+                                    deviceName = deviceName,
+                                    orientationMode = orientationMode,
+                                    isHubRunning = isHubRunning,
+                                    localIp = localIp,
+                                    hubPort = hubController.port,
+                                    vaultPath = hubController.storageDir.absolutePath,
+                                    isolateByClientIp = isolateByClientIp,
+                                    onIsolateByClientIpChange = { appPreferences.setIsolateByClientIp(it) },
+                                    onChangeRole = onChangeRole,
+                                    onSaveDeviceName = { appPreferences.setDeviceName(it) },
+                                    onOrientationModeChange = onSetOrientationMode,
+                                    onToggleHub = onToggleHub
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -542,6 +596,7 @@ fun PhotoHubRootScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneSenderScreen(
+    transferManager: ClientTransferManager,
     initialManualIp: String = "",
     onTargetHubChanged: (ip: String, port: Int) -> Unit = { _, _ -> },
     onOpenRemoteGallery: () -> Unit = {}
@@ -563,18 +618,17 @@ fun PhoneSenderScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderDraft by remember { mutableStateOf("") }
 
-    var transferStatus by remember { mutableStateOf("Select your Main Hub and choose photos or videos to send.") }
-    var isTransferring by remember { mutableStateOf(false) }
-    var currentFileIndex by remember { mutableIntStateOf(0) }
-    var totalFilesCount by remember { mutableIntStateOf(0) }
-    var progressFraction by remember { mutableFloatStateOf(0f) }
-    var currentSpeedText by remember { mutableStateOf("") }
-    var statusBannerText by remember { mutableStateOf<String?>(null) }
-    var statusBannerIsError by remember { mutableStateOf(false) }
-
-    val verifiedItems = remember { mutableStateListOf<VerifiedTransferItem>() }
-    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
-    var pendingReclaimedBytes by remember { mutableLongStateOf(0L) }
+    val transferStatus by transferManager.transferStatus.collectAsState()
+    val isTransferring by transferManager.isTransferring.collectAsState()
+    val currentFileIndex by transferManager.currentFileIndex.collectAsState()
+    val totalFilesCount by transferManager.totalFilesCount.collectAsState()
+    val progressFraction by transferManager.progressFraction.collectAsState()
+    val currentSpeedText by transferManager.currentSpeedText.collectAsState()
+    val statusBannerText by transferManager.statusBannerText.collectAsState()
+    val statusBannerIsError by transferManager.statusBannerIsError.collectAsState()
+    val verifiedItems by transferManager.verifiedItems.collectAsState()
+    val showFreeUpSpaceSheet by transferManager.showFreeUpSpaceSheet.collectAsState()
+    val pendingReclaimedBytes by transferManager.pendingReclaimedBytes.collectAsState()
     var pendingDeleteAfterPermission by remember { mutableStateOf(false) }
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -582,19 +636,17 @@ fun PhoneSenderScreen(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val spaceText = MediaDeletionManager.formatBytes(pendingReclaimedBytes)
-            statusBannerIsError = false
-            statusBannerText = "Reclaimed $spaceText of local storage."
-            verifiedItems.clear()
+            transferManager.setStatusBanner("Reclaimed $spaceText of local storage.", isError = false)
+            transferManager.clearVerifiedItems()
         } else {
-            statusBannerIsError = false
-            statusBannerText = "Deletion cancelled. Files remain safely stored on the Main Hub."
+            transferManager.setStatusBanner("Deletion cancelled. Files remain safely stored on the Main Hub.", isError = false)
         }
     }
 
     val executeDeletion: () -> Unit = {
         coroutineScope.launch {
             val action = deletionManager.requestDeletionForItems(
-                items = verifiedItems.toList(),
+                items = verifiedItems,
                 totalBytesToReclaim = pendingReclaimedBytes
             )
             when (action) {
@@ -603,13 +655,11 @@ fun PhoneSenderScreen(
                 }
                 is DeletionAction.Completed -> {
                     val spaceText = MediaDeletionManager.formatBytes(pendingReclaimedBytes)
-                    statusBannerIsError = false
-                    statusBannerText = "Reclaimed $spaceText of local storage."
-                    verifiedItems.clear()
+                    transferManager.setStatusBanner("Reclaimed $spaceText of local storage.", isError = false)
+                    transferManager.clearVerifiedItems()
                 }
                 is DeletionAction.Error -> {
-                    statusBannerIsError = true
-                    statusBannerText = action.message
+                    transferManager.setStatusBanner(action.message, isError = true)
                 }
             }
         }
@@ -623,8 +673,10 @@ fun PhoneSenderScreen(
             if (MediaDeletionManager.hasAnyMediaReadPermission(context)) {
                 executeDeletion()
             } else {
-                statusBannerIsError = true
-                statusBannerText = "Media permission is needed to resolve and delete shared files. You can grant it in Settings."
+                transferManager.setStatusBanner(
+                    "Media permission is needed to resolve and delete shared files. You can grant it in Settings.",
+                    isError = true
+                )
             }
         }
     }
@@ -656,141 +708,12 @@ fun PhoneSenderScreen(
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 100)
     ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        if (activeIp.isBlank()) {
-            transferStatus = "Please select a discovered Main Hub or enter an IP address first."
-            return@rememberLauncherForActivityResult
-        }
-
-        coroutineScope.launch {
-            isTransferring = true
-            statusBannerText = null
-            verifiedItems.clear()
-            progressFraction = 0f
-            currentSpeedText = ""
-            currentFileIndex = 0
-            totalFilesCount = uris.size
-            transferStatus = "Connecting to $activeIp..."
-
-            val manifests = withContext(Dispatchers.IO) {
-                uris.mapIndexed { idx, uri ->
-                    var size = 0L
-                    var name = "media_$idx.jpg"
-                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (cursor.moveToFirst()) {
-                            if (sizeIndex != -1) size = cursor.getLong(sizeIndex)
-                            if (nameIndex != -1) name = cursor.getString(nameIndex)
-                        }
-                    }
-                    // Resolve Photo Picker synthetic names (e.g. 1000058401.jpg) to real MediaStore metadata if permitted
-                    val resolvedUri = deletionManager.resolveToMediaStoreUri(uri, name, size)
-                    if (resolvedUri != null) {
-                        context.contentResolver.query(
-                            resolvedUri,
-                            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                            null,
-                            null,
-                            null
-                        )?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val realNameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                val realSizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                                if (realNameIdx != -1) cursor.getString(realNameIdx)?.let { if (it.isNotBlank()) name = it }
-                                if (realSizeIdx != -1 && size <= 0L) size = cursor.getLong(realSizeIdx)
-                            }
-                        }
-                    }
-                    MediaItemManifest(
-                        id = uri.toString(),
-                        fileName = name,
-                        mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream",
-                        sizeBytes = size,
-                        dateModified = System.currentTimeMillis()
-                    )
-                }
-            }
-
-            val handshakeResult = client.sendHandshake(
-                serverIp = activeIp,
-                port = activePort,
-                request = HandshakeRequest(
-                    deviceName = Build.MODEL,
-                    deviceId = Build.ID,
-                    items = manifests,
-                    folder = selectedUploadFolder
-                )
-            )
-
-            handshakeResult.onFailure {
-                transferStatus = "Connection failed: ${it.message ?: "Unable to reach Main Hub"}"
-                statusBannerIsError = true
-                statusBannerText = "Check that both devices share the same Wi-Fi network and Main Hub is running."
-            }.onSuccess { response ->
-                val toUpload = manifests.filter { response.acceptedItemIds.contains(it.id) }
-                totalFilesCount = toUpload.size
-                val skipped = response.duplicateItemIds.size
-                transferStatus = if (toUpload.isEmpty()) {
-                    "All $skipped selected items already exist on the Main Hub."
-                } else {
-                    "Uploading ${toUpload.size} items" + if (skipped > 0) " ($skipped duplicates skipped)" else ""
-                }
-
-                var failedCount = 0
-                var lastError: String? = null
-
-                for ((index, item) in toUpload.withIndex()) {
-                    currentFileIndex = index + 1
-                    val uri = uris.firstOrNull { it.toString() == item.id } ?: continue
-                    val uploadResult = client.uploadSingleMedia(
-                        serverIp = activeIp,
-                        port = activePort,
-                        item = item,
-                        contentUri = uri,
-                        folder = selectedUploadFolder,
-                        onProgress = { sent, total, speedBytes ->
-                            val speedMB = speedBytes / (1024f * 1024f)
-                            currentSpeedText = "%.1f MB/s".format(speedMB)
-                            progressFraction = if (total > 0) sent.toFloat() / total.toFloat() else 0f
-                        }
-                    )
-
-                    uploadResult.onSuccess { ack ->
-                        if (ack.status == "VERIFIED") {
-                            verifiedItems.add(
-                                VerifiedTransferItem(
-                                    uri = uri,
-                                    fileName = item.fileName,
-                                    sizeBytes = item.sizeBytes,
-                                    sha256 = ack.serverSha256
-                                )
-                            )
-                        } else {
-                            failedCount++
-                            lastError = ack.message
-                        }
-                    }.onFailure { err ->
-                        failedCount++
-                        lastError = err.message
-                    }
-                }
-
-                progressFraction = if (toUpload.isNotEmpty() && failedCount == 0) 1f else progressFraction
-                transferStatus = if (failedCount == 0) {
-                    "Done — ${verifiedItems.size} items verified with SHA-256."
-                } else {
-                    "Finished: ${verifiedItems.size} verified, $failedCount failed (${lastError ?: "unknown error"})."
-                }
-
-                if (verifiedItems.isNotEmpty()) {
-                    pendingReclaimedBytes = verifiedItems.sumOf { it.sizeBytes }
-                    showFreeUpSpaceSheet = true
-                }
-            }
-
-            isTransferring = false
-        }
+        transferManager.startUpload(
+            serverIp = activeIp,
+            serverPort = activePort,
+            folder = selectedUploadFolder,
+            uris = uris
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1182,10 +1105,7 @@ fun PhoneSenderScreen(
 
                 if (verifiedItems.isNotEmpty() && !showFreeUpSpaceSheet) {
                     FilledTonalButton(
-                        onClick = {
-                            pendingReclaimedBytes = verifiedItems.sumOf { it.sizeBytes }
-                            showFreeUpSpaceSheet = true
-                        },
+                        onClick = { transferManager.setShowFreeUpSpaceSheet(true) },
                         shape = CircleShape,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1228,7 +1148,7 @@ fun PhoneSenderScreen(
         val spaceText = MediaDeletionManager.formatBytes(pendingReclaimedBytes)
 
         ModalBottomSheet(
-            onDismissRequest = { showFreeUpSpaceSheet = false },
+            onDismissRequest = { transferManager.setShowFreeUpSpaceSheet(false) },
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
@@ -1268,7 +1188,7 @@ fun PhoneSenderScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { showFreeUpSpaceSheet = false },
+                        onClick = { transferManager.setShowFreeUpSpaceSheet(false) },
                         shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
@@ -1278,7 +1198,7 @@ fun PhoneSenderScreen(
                     }
                     Button(
                         onClick = {
-                            showFreeUpSpaceSheet = false
+                            transferManager.setShowFreeUpSpaceSheet(false)
                             if (MediaDeletionManager.hasAnyMediaReadPermission(context)) {
                                 executeDeletion()
                             } else {
@@ -1329,8 +1249,7 @@ fun PhoneSenderScreen(
                                     }
                                 }
                                 .onFailure { err ->
-                                    statusBannerIsError = true
-                                    statusBannerText = "Could not create folder: ${err.message}"
+                                    transferManager.setStatusBanner("Could not create folder: ${err.message}", isError = true)
                                 }
                         }
                     }

@@ -9,6 +9,7 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import com.photohub.core.hub.HubController
 import com.photohub.core.settings.AppPreferences
+import com.photohub.sender.ClientTransferManager
 
 class PhotoHubApp : Application(), ImageLoaderFactory {
 
@@ -16,6 +17,9 @@ class PhotoHubApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var hubController: HubController
+        private set
+
+    lateinit var transferManager: ClientTransferManager
         private set
 
     companion object {
@@ -26,6 +30,7 @@ class PhotoHubApp : Application(), ImageLoaderFactory {
         super.onCreate()
         appPreferences = AppPreferences(this)
         hubController = HubController(this, appPreferences)
+        transferManager = ClientTransferManager(this)
         createNotificationChannels()
     }
 
