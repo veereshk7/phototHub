@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -49,6 +50,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -77,6 +79,8 @@ fun SettingsScreen(
     localIp: String,
     hubPort: Int,
     vaultPath: String,
+    isolateByClientIp: Boolean,
+    onIsolateByClientIpChange: (Boolean) -> Unit,
     onChangeRole: (DeviceRole) -> Unit,
     onSaveDeviceName: (String) -> Unit,
     onOrientationModeChange: (OrientationMode) -> Unit,
@@ -287,6 +291,41 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = onToggleHub, shape = CircleShape) {
                             Text(if (isHubRunning) "Stop Hub Server" else "Start Hub Server")
+                        }
+                    }
+
+                    // Private Per-IP Client Isolation Toggle
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Private Per-IP Client Access", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = if (isolateByClientIp) {
+                                        "On — each device IP can only view, organize, and delete its own uploads"
+                                    } else {
+                                        "Off — all connected devices share the same gallery"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = isolateByClientIp,
+                                onCheckedChange = onIsolateByClientIpChange
+                            )
                         }
                     }
 

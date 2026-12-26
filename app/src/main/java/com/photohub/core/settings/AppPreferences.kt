@@ -40,6 +40,9 @@ class AppPreferences(context: Context) {
     private val _lastServerIp = MutableStateFlow(prefs.getString(KEY_LAST_SERVER_IP, "") ?: "")
     val lastServerIp: StateFlow<String> = _lastServerIp.asStateFlow()
 
+    private val _isolateByClientIp = MutableStateFlow(prefs.getBoolean(KEY_ISOLATE_BY_IP, true))
+    val isolateByClientIp: StateFlow<Boolean> = _isolateByClientIp.asStateFlow()
+
     fun setDeviceRole(role: DeviceRole) {
         prefs.edit().putString(KEY_DEVICE_ROLE, role.name).apply()
         _deviceRole.value = role
@@ -57,10 +60,16 @@ class AppPreferences(context: Context) {
         _lastServerIp.value = clean
     }
 
+    fun setIsolateByClientIp(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ISOLATE_BY_IP, enabled).apply()
+        _isolateByClientIp.value = enabled
+    }
+
     companion object {
         private const val PREFS_NAME = "photohub_prefs"
         private const val KEY_DEVICE_ROLE = "device_role"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_LAST_SERVER_IP = "last_server_ip"
+        private const val KEY_ISOLATE_BY_IP = "isolate_by_client_ip"
     }
 }

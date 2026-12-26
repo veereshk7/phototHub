@@ -37,33 +37,37 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenLockLandscape
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,7 +80,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +104,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.photohub.core.deletion.MediaDeletionManager
+import com.photohub.core.model.FolderInfo
 import com.photohub.core.model.RemoteMediaItem
 import com.photohub.hub.gallery.MediaFilter
 import com.photohub.sender.client.HubMediaClient
@@ -126,23 +130,41 @@ fun RemoteGalleryScreen(
     val client = remember { HubMediaClient(context) }
 
     var remoteItems by remember { mutableStateOf<List<RemoteMediaItem>>(emptyList()) }
+    var folders by remember { mutableStateOf<List<FolderInfo>>(emptyList()) }
+    var selectedFolder by remember { mutableStateOf("") } // "" = All media
     var serverName by remember { mutableStateOf("") }
+    var clientIp by remember { mutableStateOf("") }
+    var isIsolated by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var folderToRename by remember { mutableStateOf<String?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var folderToDelete by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { client.close() }
     }
 
-    val refreshRemoteList: () -> Unit = {
+    val refreshAll: () -> Unit = {
         if (serverIp.isNotBlank()) {
             coroutineScope.launch {
                 isLoading = true
                 errorMessage = null
-                val result = client.fetchRemoteMediaList(serverIp, serverPort)
-                result.onSuccess { response ->
+                val foldersRes = client.fetchFolders(serverIp, serverPort)
+                foldersRes.onSuccess { resp ->
+                    folders = resp.folders
+                    isIsolated = resp.isolatedByIp
+                    clientIp = resp.clientIp
+                }
+                val listRes = client.fetchRemoteMediaList(serverIp, serverPort, selectedFolder)
+                listRes.onSuccess { response ->
                     remoteItems = response.items
                     serverName = response.serverName
+                    isIsolated = response.isolatedByIp
+                    clientIp = response.clientIp
                 }.onFailure { err ->
                     errorMessage = err.message ?: "Could not connect to Main Hub"
                 }
@@ -151,9 +173,9 @@ fun RemoteGalleryScreen(
         }
     }
 
-    LaunchedEffect(serverIp, serverPort) {
+    LaunchedEffect(serverIp, serverPort, selectedFolder) {
         if (serverIp.isNotBlank()) {
-            refreshRemoteList()
+            refreshAll()
         }
     }
 
@@ -175,6 +197,10 @@ fun RemoteGalleryScreen(
             orientationMode = orientationMode,
             onRotateScreen = onRotateScreen,
             onSetOrientationMode = onSetOrientationMode,
+            onDeleted = {
+                onSelectedIndexChange(null)
+                refreshAll()
+            },
             onClose = { onSelectedIndexChange(null) }
         )
         return
@@ -205,7 +231,7 @@ fun RemoteGalleryScreen(
                     )
                     Text("No Main Hub Connected", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "Select your Main Hub tablet on the Send tab (or enter its IP address) to browse, stream, and download media.",
+                        text = "Select your Main Hub tablet on the Send tab (or enter its IP address) to browse, organize folders, stream, and download your media.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -220,56 +246,108 @@ fun RemoteGalleryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header strip
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        // Folder Bar (Create / Select / Rename / Delete)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 12.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedFolder.isEmpty(),
+                onClick = { selectedFolder = "" },
+                label = { Text("All Folders") },
+                shape = CircleShape
+            )
+            folders.forEach { folder ->
+                FilterChip(
+                    selected = selectedFolder == folder.name,
+                    onClick = { selectedFolder = folder.name },
+                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("${folder.name} (${folder.itemCount})") },
+                    shape = CircleShape
+                )
+            }
+            FilterChip(
+                selected = false,
+                onClick = {
+                    newFolderName = ""
+                    showCreateFolderDialog = true
+                },
+                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("New Folder") },
+                shape = CircleShape
+            )
+            if (selectedFolder.isNotEmpty()) {
+                IconButton(onClick = {
+                    renameDraft = selectedFolder
+                    folderToRename = selectedFolder
+                }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename folder", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { folderToDelete = selectedFolder }) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete folder",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        // Slim Filter + Private IP indicator row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SingleChoiceSegmentedButtonRow {
-                    MediaFilter.entries.forEachIndexed { index, filter ->
-                        val selected = activeFilter == filter
-                        SegmentedButton(
-                            selected = selected,
-                            onClick = { onActiveFilterChange(filter) },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = MediaFilter.entries.size),
-                            icon = {
-                                SegmentedButtonDefaults.Icon(active = selected) {
-                                    Icon(
-                                        imageVector = when (filter) {
-                                            MediaFilter.ALL -> Icons.Default.Collections
-                                            MediaFilter.PHOTOS -> Icons.Default.Photo
-                                            MediaFilter.VIDEOS -> Icons.Default.Videocam
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            },
-                            label = { Text(filter.label) }
-                        )
+                MediaFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = activeFilter == filter,
+                        onClick = { onActiveFilterChange(filter) },
+                        label = { Text(filter.label) },
+                        shape = CircleShape
+                    )
+                }
+                if (isIsolated && clientIp.isNotBlank()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Private • $clientIp",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                 }
+            }
 
-                Text(
-                    text = if (serverName.isNotBlank()) "$serverName • ${remoteItems.size} items" else "$serverIp:$serverPort",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                IconButton(onClick = refreshRemoteList) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh remote gallery")
-                }
+            IconButton(onClick = refreshAll) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh remote gallery")
             }
         }
 
@@ -292,7 +370,7 @@ fun RemoteGalleryScreen(
 
         PullToRefreshBox(
             isRefreshing = isLoading,
-            onRefresh = refreshRemoteList,
+            onRefresh = refreshAll,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -300,7 +378,7 @@ fun RemoteGalleryScreen(
             if (filteredItems.isEmpty() && !isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (errorMessage != null) "Tap refresh to retry." else "No media found on Main Hub.",
+                        text = if (errorMessage != null) "Tap refresh to retry." else if (selectedFolder.isNotEmpty()) "No media in \"$selectedFolder\"." else "No media found for your device.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -310,20 +388,20 @@ fun RemoteGalleryScreen(
                     columns = GridCells.Adaptive(minSize = 136.dp),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(
                         items = filteredItems,
-                        key = { _, item -> item.name }
+                        key = { _, item -> "${item.folder}/${item.name}" }
                     ) { index, item ->
                         val thumbUrl = "http://$serverIp:$serverPort${item.thumbUrl}"
-                        var isDownloading by remember(item.name) { mutableStateOf(false) }
+                        var isDownloading by remember(item.folder, item.name) { mutableStateOf(false) }
 
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(MaterialTheme.shapes.medium)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .clickable { onSelectedIndexChange(index) }
                         ) {
@@ -337,7 +415,6 @@ fun RemoteGalleryScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Quick download pill button on top-right
                             Surface(
                                 shape = CircleShape,
                                 color = Color.Black.copy(alpha = 0.58f),
@@ -373,6 +450,25 @@ fun RemoteGalleryScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
+                                }
+                            }
+
+                            if (item.folder.isNotEmpty() && selectedFolder.isEmpty()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = item.folder,
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
                                 }
                             }
 
@@ -415,6 +511,111 @@ fun RemoteGalleryScreen(
             }
         }
     }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderName.isNotBlank(),
+                    onClick = {
+                        val name = newFolderName.trim()
+                        showCreateFolderDialog = false
+                        coroutineScope.launch {
+                            client.createFolder(serverIp, serverPort, name)
+                                .onSuccess { info ->
+                                    selectedFolder = info.name
+                                    refreshAll()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, "Could not create folder: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    folderToRename?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { folderToRename = null },
+            title = { Text("Rename Folder") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("New name") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameDraft.isNotBlank() && renameDraft.trim() != oldName,
+                    onClick = {
+                        val newName = renameDraft.trim()
+                        folderToRename = null
+                        coroutineScope.launch {
+                            client.renameFolder(serverIp, serverPort, oldName, newName)
+                                .onSuccess { info ->
+                                    if (selectedFolder == oldName) selectedFolder = info.name
+                                    refreshAll()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, "Rename failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    }
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderToRename = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    folderToDelete?.let { name ->
+        AlertDialog(
+            onDismissRequest = { folderToDelete = null },
+            title = { Text("Delete Folder?") },
+            text = { Text("Delete \"$name\" and all files inside it from the Main Hub?") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        folderToDelete = null
+                        coroutineScope.launch {
+                            client.deleteFolder(serverIp, serverPort, name, recursive = true)
+                                .onSuccess {
+                                    if (selectedFolder == name) selectedFolder = ""
+                                    refreshAll()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -428,6 +629,7 @@ private fun RemoteMediaViewer(
     orientationMode: OrientationMode,
     onRotateScreen: () -> Unit,
     onSetOrientationMode: (OrientationMode) -> Unit,
+    onDeleted: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -443,6 +645,7 @@ private fun RemoteMediaViewer(
     var rotationDegrees by remember { mutableFloatStateOf(0f) }
     var isZoomed by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentIndex) {
         rotationDegrees = 0f
@@ -507,8 +710,8 @@ private fun RemoteMediaViewer(
                     )
                 }
             } else {
-                var scale by remember(pageItem.name) { mutableFloatStateOf(1f) }
-                var offset by remember(pageItem.name) { mutableStateOf(Offset.Zero) }
+                var scale by remember(pageItem.folder, pageItem.name) { mutableFloatStateOf(1f) }
+                var offset by remember(pageItem.folder, pageItem.name) { mutableStateOf(Offset.Zero) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     val next = (scale * zoomChange).coerceIn(1f, 5f)
                     scale = next
@@ -519,7 +722,7 @@ private fun RemoteMediaViewer(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(pageItem.name) {
+                        .pointerInput(pageItem.folder, pageItem.name) {
                             detectTapGestures(
                                 onTap = { showChrome = !showChrome },
                                 onDoubleTap = {
@@ -585,7 +788,10 @@ private fun RemoteMediaViewer(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "Streaming • ${MediaDeletionManager.formatBytes(currentItem.sizeBytes)}",
+                        buildString {
+                            if (currentItem.folder.isNotEmpty()) append("${currentItem.folder} • ")
+                            append(MediaDeletionManager.formatBytes(currentItem.sizeBytes))
+                        },
                         color = Color.White.copy(alpha = 0.78f),
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -643,7 +849,7 @@ private fun RemoteMediaViewer(
                         "${currentIndex + 1} / ${items.size}",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
                     FilledTonalIconButton(
@@ -700,8 +906,41 @@ private fun RemoteMediaViewer(
                             Icon(Icons.Default.Download, contentDescription = "Download")
                         }
                     }
+
+                    IconButton(onClick = { showDeleteDialog = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete from Hub", tint = Color(0xFFFF8A80))
+                    }
                 }
             }
         }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete from Main Hub?") },
+            text = { Text("Remove \"${currentItem.name}\" from your Hub folder?") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showDeleteDialog = false
+                        coroutineScope.launch {
+                            client.deleteRemoteMedia(serverIp, serverPort, currentItem.name, currentItem.folder)
+                                .onSuccess {
+                                    Toast.makeText(context, "Deleted from Hub", Toast.LENGTH_SHORT).show()
+                                    onDeleted()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }

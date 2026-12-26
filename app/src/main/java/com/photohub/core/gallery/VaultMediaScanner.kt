@@ -23,15 +23,15 @@ class VaultMediaScanner(private val vaultDirectory: File) {
             vaultDirectory.mkdirs()
         }
 
-        val files = vaultDirectory.listFiles() ?: emptyArray()
-        val scanned = files
+        val scanned = vaultDirectory.walkTopDown()
             .filter { file ->
                 file.isFile &&
-                !file.name.endsWith(".transfer_tmp") &&
-                validExtensions.contains(file.extension.lowercase(Locale.ROOT))
+                    !file.name.endsWith(".transfer_tmp") &&
+                    validExtensions.contains(file.extension.lowercase(Locale.ROOT))
             }
             .map { file -> VaultMediaItem.fromFile(file) }
             .sortedByDescending { it.dateModified }
+            .toList()
 
         _mediaItems.value = scanned
     }
@@ -39,8 +39,7 @@ class VaultMediaScanner(private val vaultDirectory: File) {
     suspend fun registerNewMedia(file: File, sha256: String) = withContext(Dispatchers.IO) {
         val newItem = VaultMediaItem.fromFile(file, sha256)
         val currentList = _mediaItems.value.toMutableList()
-        // Replace if already exists, else prepend to top
-        val existingIndex = currentList.indexOfFirst { it.name == newItem.name }
+        val existingIndex = currentList.indexOfFirst { it.file.absolutePath == newItem.file.absolutePath }
         if (existingIndex != -1) {
             currentList[existingIndex] = newItem
         } else {
@@ -50,6 +49,6 @@ class VaultMediaScanner(private val vaultDirectory: File) {
     }
 
     suspend fun removeMedia(file: File) = withContext(Dispatchers.IO) {
-        _mediaItems.value = _mediaItems.value.filterNot { it.file.absolutePath == file.absolutePath || it.name == file.name }
+        _mediaItems.value = _mediaItems.value.filterNot { it.file.absolutePath == file.absolutePath }
     }
 }

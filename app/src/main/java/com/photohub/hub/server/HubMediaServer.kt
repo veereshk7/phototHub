@@ -4,10 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import com.photohub.core.model.CreateFolderRequest
+import com.photohub.core.model.FolderInfo
+import com.photohub.core.model.FolderListResponse
 import com.photohub.core.model.HandshakeRequest
 import com.photohub.core.model.HandshakeResponse
 import com.photohub.core.model.RemoteMediaItem
 import com.photohub.core.model.RemoteMediaListResponse
+import com.photohub.core.model.RenameFolderRequest
 import com.photohub.core.model.UploadAck
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
@@ -15,12 +19,14 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.origin
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
@@ -30,6 +36,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.jvm.javaio.toInputStream
@@ -50,9 +57,11 @@ class HubMediaServer(
     private val port: Int = 8989,
     private val storageDirectory: File,
     private val serverNameProvider: () -> String = { Build.MODEL },
+    private val isolateByIpProvider: () -> Boolean = { true },
     private val webAssetReader: (String) -> ByteArray? = { null },
     private val onMediaReceived: suspend (savedFile: File, originalName: String, sha256: String) -> Unit = { _, _, _ -> },
-    private val onMediaDeleted: suspend (deletedFile: File) -> Unit = {}
+    private val onMediaDeleted: suspend (deletedFile: File) -> Unit = {},
+    private val onVaultChanged: suspend () -> Unit = {}
 ) {
     private var engine: NettyApplicationEngine? = null
     var isRunning: Boolean = false
@@ -87,44 +96,24 @@ class HubMediaServer(
                     }
                 }
                 get("/index.html") {
-                    val bytes = webAssetReader("index.html")
-                    if (bytes != null) {
-                        call.respondBytes(bytes, ContentType.Text.Html, HttpStatusCode.OK)
-                    } else {
-                        call.respond(HttpStatusCode.NotFound)
-                    }
+                    webAssetReader("index.html")?.let { call.respondBytes(it, ContentType.Text.Html, HttpStatusCode.OK) }
+                        ?: call.respond(HttpStatusCode.NotFound)
                 }
                 get("/styles.css") {
-                    val bytes = webAssetReader("styles.css")
-                    if (bytes != null) {
-                        call.respondBytes(bytes, ContentType.Text.CSS, HttpStatusCode.OK)
-                    } else {
-                        call.respond(HttpStatusCode.NotFound)
-                    }
+                    webAssetReader("styles.css")?.let { call.respondBytes(it, ContentType.Text.CSS, HttpStatusCode.OK) }
+                        ?: call.respond(HttpStatusCode.NotFound)
                 }
                 get("/app.js") {
-                    val bytes = webAssetReader("app.js")
-                    if (bytes != null) {
-                        call.respondBytes(bytes, ContentType.Application.JavaScript, HttpStatusCode.OK)
-                    } else {
-                        call.respond(HttpStatusCode.NotFound)
-                    }
+                    webAssetReader("app.js")?.let { call.respondBytes(it, ContentType.Application.JavaScript, HttpStatusCode.OK) }
+                        ?: call.respond(HttpStatusCode.NotFound)
                 }
                 get("/manifest.json") {
-                    val bytes = webAssetReader("manifest.json")
-                    if (bytes != null) {
-                        call.respondBytes(bytes, ContentType.Application.Json, HttpStatusCode.OK)
-                    } else {
-                        call.respond(HttpStatusCode.NotFound)
-                    }
+                    webAssetReader("manifest.json")?.let { call.respondBytes(it, ContentType.Application.Json, HttpStatusCode.OK) }
+                        ?: call.respond(HttpStatusCode.NotFound)
                 }
                 get("/icon.svg") {
-                    val bytes = webAssetReader("icon.svg")
-                    if (bytes != null) {
-                        call.respondBytes(bytes, ContentType.Image.SVG, HttpStatusCode.OK)
-                    } else {
-                        call.respond(HttpStatusCode.NotFound)
-                    }
+                    webAssetReader("icon.svg")?.let { call.respondBytes(it, ContentType.Image.SVG, HttpStatusCode.OK) }
+                        ?: call.respond(HttpStatusCode.NotFound)
                 }
 
                 // Ping endpoint for connectivity checks
@@ -132,11 +121,168 @@ class HubMediaServer(
                     call.respondText("PhotoHub Ready: ${serverNameProvider()}", status = HttpStatusCode.OK)
                 }
 
-                // Remote Gallery Listing for connected Clients
+                // --- Folder CRUD (Strictly scoped to client's IP bucket when isolation is enabled) ---
+                get("/api/v1/folders") {
+                    val (clientIp, isolated, clientRoot) = resolveClientScope(call)
+                    val folders = withContext(Dispatchers.IO) {
+                        if (!clientRoot.exists()) return@withContext emptyList<FolderInfo>()
+                        (clientRoot.listFiles() ?: emptyArray())
+                            .filter { dir ->
+                                dir.isDirectory && !( !isolated && dir.name == CLIENTS_DIR_NAME )
+                            }
+                            .sortedBy { it.name.lowercase(Locale.ROOT) }
+                            .map { dir ->
+                                val media = listMediaFilesInDir(dir)
+                                FolderInfo(
+                                    name = dir.name,
+                                    itemCount = media.size,
+                                    totalBytes = media.sumOf { it.length() }
+                                )
+                            }
+                    }
+                    call.respond(
+                        FolderListResponse(
+                            clientIp = clientIp,
+                            isolatedByIp = isolated,
+                            folders = folders
+                        )
+                    )
+                }
+
+                post("/api/v1/folders") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val req = call.receive<CreateFolderRequest>()
+                    val safeFolder = sanitizeFolderName(req.name) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid folder name")
+                        return@post
+                    }
+
+                    val targetDir = File(clientRoot, safeFolder)
+                    if (!isInside(targetDir, clientRoot)) {
+                        call.respond(HttpStatusCode.Forbidden, "Forbidden folder path")
+                        return@post
+                    }
+
+                    val created = withContext(Dispatchers.IO) {
+                        if (!clientRoot.exists()) clientRoot.mkdirs()
+                        targetDir.exists() || targetDir.mkdirs()
+                    }
+                    if (created) {
+                        call.respond(HttpStatusCode.OK, FolderInfo(safeFolder, 0, 0L))
+                    } else {
+                        call.respond(HttpStatusCode.InternalServerError, "Could not create folder")
+                    }
+                }
+
+                put("/api/v1/folders/{folderName}") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val oldName = sanitizeFolderName(call.parameters["folderName"]) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid folder name")
+                        return@put
+                    }
+                    val req = call.receive<RenameFolderRequest>()
+                    val newName = sanitizeFolderName(req.newName) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid new folder name")
+                        return@put
+                    }
+
+                    val oldDir = File(clientRoot, oldName)
+                    val newDir = File(clientRoot, newName)
+                    if (!isInside(oldDir, clientRoot) || !isInside(newDir, clientRoot)) {
+                        call.respond(HttpStatusCode.Forbidden, "Forbidden folder path")
+                        return@put
+                    }
+                    if (!oldDir.exists() || !oldDir.isDirectory) {
+                        call.respond(HttpStatusCode.NotFound, "Folder not found")
+                        return@put
+                    }
+                    if (newDir.exists()) {
+                        call.respond(HttpStatusCode.Conflict, "A folder with that name already exists")
+                        return@put
+                    }
+
+                    val renamed = withContext(Dispatchers.IO) { oldDir.renameTo(newDir) }
+                    if (renamed) {
+                        onVaultChanged()
+                        val media = listMediaFilesInDir(newDir)
+                        call.respond(HttpStatusCode.OK, FolderInfo(newName, media.size, media.sumOf { it.length() }))
+                    } else {
+                        call.respond(HttpStatusCode.InternalServerError, "Failed to rename folder")
+                    }
+                }
+
+                delete("/api/v1/folders/{folderName}") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val folderName = sanitizeFolderName(call.parameters["folderName"]) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid folder name")
+                        return@delete
+                    }
+                    val recursive = call.request.queryParameters["recursive"] == "1"
+                    val targetDir = File(clientRoot, folderName)
+                    if (!isInside(targetDir, clientRoot)) {
+                        call.respond(HttpStatusCode.Forbidden, "Forbidden folder path")
+                        return@delete
+                    }
+                    if (!targetDir.exists() || !targetDir.isDirectory) {
+                        call.respond(HttpStatusCode.NotFound, "Folder not found")
+                        return@delete
+                    }
+
+                    val hasFiles = (targetDir.listFiles() ?: emptyArray()).isNotEmpty()
+                    if (hasFiles && !recursive) {
+                        call.respond(HttpStatusCode.Conflict, "Folder is not empty")
+                        return@delete
+                    }
+
+                    val deleted = withContext(Dispatchers.IO) { targetDir.deleteRecursively() }
+                    if (deleted) {
+                        onVaultChanged()
+                        call.respond(HttpStatusCode.OK, "Folder deleted")
+                    } else {
+                        call.respond(HttpStatusCode.InternalServerError, "Could not delete folder")
+                    }
+                }
+
+                // --- Remote Gallery Listing (Scoped to client IP + optional ?folder=) ---
                 get("/api/v1/media/list") {
-                    val files = withContext(Dispatchers.IO) { listVaultFiles() }
-                    val items = files.map { file ->
-                        val encoded = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
+                    val (clientIp, isolated, clientRoot) = resolveClientScope(call)
+                    val rawFolder = call.request.queryParameters["folder"]?.trim().orEmpty()
+                    val selectedFolder = if (rawFolder.isNotEmpty() && rawFolder != ROOT_FOLDER_TOKEN) {
+                        sanitizeFolderName(rawFolder) ?: run {
+                            call.respond(HttpStatusCode.BadRequest, "Invalid folder parameter")
+                            return@get
+                        }
+                    } else ""
+
+                    val scopedPairs = withContext(Dispatchers.IO) {
+                        if (!clientRoot.exists()) return@withContext emptyList<Pair<String, File>>()
+                        when {
+                            rawFolder == ROOT_FOLDER_TOKEN -> {
+                                listMediaFilesInDir(clientRoot).map { "" to it }
+                            }
+                            selectedFolder.isNotEmpty() -> {
+                                val dir = File(clientRoot, selectedFolder)
+                                if (isInside(dir, clientRoot) && dir.exists() && dir.isDirectory) {
+                                    listMediaFilesInDir(dir).map { selectedFolder to it }
+                                } else emptyList()
+                            }
+                            else -> {
+                                buildList {
+                                    listMediaFilesInDir(clientRoot).forEach { add("" to it) }
+                                    (clientRoot.listFiles() ?: emptyArray())
+                                        .filter { it.isDirectory && !( !isolated && it.name == CLIENTS_DIR_NAME ) }
+                                        .forEach { dir ->
+                                            listMediaFilesInDir(dir).forEach { add(dir.name to it) }
+                                        }
+                                }.sortedByDescending { it.second.lastModified() }
+                            }
+                        }
+                    }
+
+                    val items = scopedPairs.map { (folder, file) ->
+                        val encodedFile = encodePathSegment(file.name)
+                        val folderQuery = if (folder.isNotEmpty()) "?folder=${URLEncoder.encode(folder, "UTF-8")}" else ""
+                        val dlQuery = if (folder.isNotEmpty()) "?download=1&folder=${URLEncoder.encode(folder, "UTF-8")}" else "?download=1"
                         val isVideo = videoExtensions.contains(file.extension.lowercase(Locale.ROOT))
                         RemoteMediaItem(
                             name = file.name,
@@ -144,35 +290,40 @@ class HubMediaServer(
                             dateModified = file.lastModified(),
                             isVideo = isVideo,
                             mimeType = mimeTypeForFile(file),
-                            streamUrl = "/api/v1/media/$encoded",
-                            thumbUrl = "/api/v1/media/$encoded/thumb",
-                            downloadUrl = "/api/v1/media/$encoded?download=1"
+                            streamUrl = "/api/v1/media/$encodedFile$folderQuery",
+                            thumbUrl = "/api/v1/media/$encodedFile/thumb$folderQuery",
+                            downloadUrl = "/api/v1/media/$encodedFile$dlQuery",
+                            folder = folder
                         )
                     }
+
                     call.respond(
                         RemoteMediaListResponse(
                             serverName = serverNameProvider(),
                             totalCount = items.size,
                             freeSpaceBytes = storageDirectory.usableSpace,
-                            items = items
+                            items = items,
+                            clientIp = clientIp,
+                            isolatedByIp = isolated
                         )
                     )
                 }
 
-                // Thumbnail endpoint for smooth remote scrolling
+                // Thumbnail endpoint (strictly inside client's IP bucket + optional ?folder=)
                 get("/api/v1/media/{fileName}/thumb") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@get
                     }
-                    val target = resolveSafeVaultFile(raw) ?: run {
+                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@get
                     }
 
                     val thumbBytes = withContext(Dispatchers.IO) { generateThumbnailJpeg(target) }
                     if (thumbBytes != null) {
-                        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+                        call.response.header(HttpHeaders.CacheControl, "private, max-age=3600")
                         call.respondBytes(thumbBytes, ContentType.Image.JPEG, HttpStatusCode.OK)
                     } else {
                         call.respond(HttpStatusCode.NotFound, "Thumbnail unavailable")
@@ -181,11 +332,12 @@ class HubMediaServer(
 
                 // Streaming & Download endpoint with HTTP Range (206 Partial Content) support
                 get("/api/v1/media/{fileName}") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@get
                     }
-                    val target = resolveSafeVaultFile(raw) ?: run {
+                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@get
                     }
@@ -240,13 +392,14 @@ class HubMediaServer(
                     }
                 }
 
-                // Delete an item from the Main Hub vault (used by web/iOS client)
+                // Delete an item (strictly inside client's IP bucket + optional ?folder=)
                 delete("/api/v1/media/{fileName}") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@delete
                     }
-                    val target = resolveSafeVaultFile(raw) ?: run {
+                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@delete
                     }
@@ -259,15 +412,21 @@ class HubMediaServer(
                     }
                 }
 
-                // Batch Handshake: Deduplication & Free Space Verification
+                // Batch Handshake: Deduplication scoped to client IP + target folder
                 post("/api/v1/batch/handshake") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
                     val request = call.receive<HandshakeRequest>()
+                    val targetDir = resolveUploadDir(clientRoot, request.folder) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid folder name")
+                        return@post
+                    }
+
                     val accepted = mutableListOf<String>()
                     val duplicates = mutableListOf<String>()
 
                     for (item in request.items) {
                         val safeName = File(item.fileName).name
-                        val existingFile = File(storageDirectory, safeName)
+                        val existingFile = File(targetDir, safeName)
                         if (existingFile.exists() && existingFile.length() == item.sizeBytes) {
                             duplicates.add(item.id)
                         } else {
@@ -275,21 +434,22 @@ class HubMediaServer(
                         }
                     }
 
-                    val availableSpace = storageDirectory.usableSpace
                     call.respond(
                         HandshakeResponse(
                             acceptedItemIds = accepted,
                             duplicateItemIds = duplicates,
-                            availableSpaceBytes = availableSpace
+                            availableSpaceBytes = storageDirectory.usableSpace
                         )
                     )
                 }
 
-                // High-Speed Zero-OOM Streaming Media Upload
+                // High-Speed Zero-OOM Streaming Media Upload (scoped to client IP + optional X-Folder-Name)
                 post("/api/v1/media/upload") {
+                    val (_, _, clientRoot) = resolveClientScope(call)
                     val mediaId = call.request.headers["X-Media-Id"]
                     val rawFileName = call.request.headers["X-File-Name"]
                     val expectedSha256 = call.request.headers["X-Expected-Sha256"]
+                    val rawFolder = call.request.headers["X-Folder-Name"]
 
                     if (mediaId.isNullOrBlank() || rawFileName.isNullOrBlank()) {
                         call.respond(HttpStatusCode.BadRequest, "Missing X-Media-Id or X-File-Name headers")
@@ -302,11 +462,18 @@ class HubMediaServer(
                         return@post
                     }
 
-                    val tempFile = File(storageDirectory, "$fileName.transfer_tmp")
+                    val targetDir = resolveUploadDir(clientRoot, rawFolder) ?: run {
+                        call.respond(HttpStatusCode.BadRequest, "Invalid X-Folder-Name header")
+                        return@post
+                    }
+                    val folderLabel = if (targetDir.canonicalPath == clientRoot.canonicalPath) "" else targetDir.name
+
+                    val tempFile = File(targetDir, "$fileName.transfer_tmp")
                     val digest = MessageDigest.getInstance("SHA-256")
 
                     try {
                         withContext(Dispatchers.IO) {
+                            if (!targetDir.exists()) targetDir.mkdirs()
                             val inputStream = call.receiveChannel().toInputStream()
                             FileOutputStream(tempFile).use { fileOut ->
                                 DigestOutputStream(fileOut, digest).use { digestStream ->
@@ -331,13 +498,14 @@ class HubMediaServer(
                                     status = "CORRUPTED",
                                     writtenBytes = 0,
                                     serverSha256 = computedHash,
-                                    message = "SHA-256 mismatch: client=$expectedSha256 server=$computedHash"
+                                    message = "SHA-256 mismatch: client=$expectedSha256 server=$computedHash",
+                                    folder = folderLabel
                                 )
                             )
                             return@post
                         }
 
-                        val finalDestination = File(storageDirectory, fileName)
+                        val finalDestination = File(targetDir, fileName)
                         if (finalDestination.exists()) {
                             finalDestination.delete()
                         }
@@ -355,7 +523,8 @@ class HubMediaServer(
                                 status = "VERIFIED",
                                 writtenBytes = finalDestination.length(),
                                 serverSha256 = computedHash,
-                                message = "File safely stored and verified"
+                                message = "File safely stored and verified",
+                                folder = folderLabel
                             )
                         )
                     } catch (e: Exception) {
@@ -370,9 +539,76 @@ class HubMediaServer(
         isRunning = true
     }
 
-    private fun listVaultFiles(): List<File> {
-        if (!storageDirectory.exists()) return emptyList()
-        return (storageDirectory.listFiles() ?: emptyArray())
+    private data class ClientScope(
+        val clientIp: String,
+        val isolated: Boolean,
+        val rootDir: File
+    )
+
+    private fun resolveClientScope(call: ApplicationCall): ClientScope {
+        val rawHost = try {
+            call.request.origin.remoteHost
+        } catch (_: Exception) {
+            "unknown"
+        }
+        val cleanIp = rawHost
+            .substringBefore('%')
+            .removePrefix("::ffff:")
+            .removePrefix("::FFFF:")
+            .ifBlank { "unknown" }
+
+        val isolated = isolateByIpProvider()
+        val rootDir = if (isolated) {
+            val safeIpFolder = cleanIp.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "unknown" }
+            File(File(storageDirectory, CLIENTS_DIR_NAME), safeIpFolder)
+        } else {
+            storageDirectory
+        }
+        return ClientScope(cleanIp, isolated, rootDir)
+    }
+
+    private fun resolveUploadDir(clientRoot: File, rawFolder: String?): File? {
+        val trimmed = rawFolder?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == ROOT_FOLDER_TOKEN) return clientRoot
+        val safeFolder = sanitizeFolderName(trimmed) ?: return null
+        val targetDir = File(clientRoot, safeFolder)
+        return if (isInside(targetDir, clientRoot)) targetDir else null
+    }
+
+    private fun sanitizeFolderName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val decoded = try {
+            URLDecoder.decode(raw, "UTF-8")
+        } catch (_: Exception) {
+            raw
+        }
+        val cleaned = decoded
+            .replace(Regex("[\\u0000-\\u001F]"), "")
+            .trim()
+            .take(60)
+        if (cleaned.isEmpty() ||
+            cleaned == "." ||
+            cleaned == ".." ||
+            cleaned == ROOT_FOLDER_TOKEN ||
+            cleaned.equals(CLIENTS_DIR_NAME, ignoreCase = true) ||
+            cleaned.contains('/') ||
+            cleaned.contains('\\') ||
+            cleaned.contains("..")
+        ) {
+            return null
+        }
+        return cleaned
+    }
+
+    private fun isInside(child: File, parent: File): Boolean {
+        val parentPath = parent.canonicalPath
+        val childPath = child.canonicalPath
+        return childPath == parentPath || childPath.startsWith(parentPath + File.separator)
+    }
+
+    private fun listMediaFilesInDir(dir: File): List<File> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        return (dir.listFiles() ?: emptyArray())
             .filter { file ->
                 file.isFile &&
                     !file.name.endsWith(".transfer_tmp") &&
@@ -381,17 +617,29 @@ class HubMediaServer(
             .sortedByDescending { it.lastModified() }
     }
 
-    private fun resolveSafeVaultFile(rawParam: String): File? {
-        val decoded = try {
-            URLDecoder.decode(rawParam, "UTF-8")
+    private fun resolveSafeClientFile(clientRoot: File, rawFolder: String?, rawFileName: String): File? {
+        val decodedFile = try {
+            URLDecoder.decode(rawFileName, "UTF-8")
         } catch (_: Exception) {
-            rawParam
+            rawFileName
         }
-        val safeName = File(decoded).name
+        val safeName = File(decodedFile).name
         if (safeName.isBlank() || safeName == "." || safeName == "..") return null
-        val candidate = File(storageDirectory, safeName)
+
+        val targetDir = if (!rawFolder.isNullOrBlank() && rawFolder != ROOT_FOLDER_TOKEN) {
+            val safeFolder = sanitizeFolderName(rawFolder) ?: return null
+            File(clientRoot, safeFolder)
+        } else {
+            clientRoot
+        }
+
+        val candidate = File(targetDir, safeName)
+        if (!isInside(candidate, clientRoot)) return null
         return if (candidate.exists() && candidate.isFile) candidate else null
     }
+
+    private fun encodePathSegment(name: String): String =
+        URLEncoder.encode(name, "UTF-8").replace("+", "%20")
 
     private suspend fun streamFileRange(
         file: File,
@@ -491,5 +739,10 @@ class HubMediaServer(
         engine?.stop(gracePeriodMillis = 1000, timeoutMillis = 3000)
         engine = null
         isRunning = false
+    }
+
+    companion object {
+        private const val CLIENTS_DIR_NAME = "clients"
+        private const val ROOT_FOLDER_TOKEN = "__root__"
     }
 }

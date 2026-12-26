@@ -24,6 +24,7 @@ struct HandshakeRequest: Codable {
     let deviceName: String
     let deviceId: String
     let items: [MediaItemManifest]
+    let folder: String?
 }
 
 struct HandshakeResponse: Codable {
@@ -42,7 +43,7 @@ struct UploadAck: Codable {
 }
 
 struct RemoteMediaItem: Codable, Identifiable, Hashable {
-    var id: String { name }
+    var id: String { "\(folder ?? "")::\(name)" }
     let name: String
     let sizeBytes: Int64
     let dateModified: Int64
@@ -51,6 +52,7 @@ struct RemoteMediaItem: Codable, Identifiable, Hashable {
     let streamUrl: String
     let thumbUrl: String
     let downloadUrl: String
+    let folder: String?
 
     var modifiedDate: Date {
         Date(timeIntervalSince1970: TimeInterval(dateModified) / 1000.0)
@@ -79,6 +81,29 @@ struct RemoteMediaListResponse: Codable {
     let totalCount: Int
     let freeSpaceBytes: Int64
     let items: [RemoteMediaItem]
+    let clientIp: String?
+    let isolatedByIp: Bool?
+}
+
+struct FolderInfo: Codable, Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let itemCount: Int
+    let totalBytes: Int64
+}
+
+struct FolderListResponse: Codable {
+    let clientIp: String?
+    let isolatedByIp: Bool?
+    let folders: [FolderInfo]
+}
+
+struct CreateFolderRequest: Codable {
+    let name: String
+}
+
+struct RenameFolderRequest: Codable {
+    let newName: String
 }
 
 struct VerifiedUploadItem: Identifiable {

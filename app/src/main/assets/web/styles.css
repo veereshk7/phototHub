@@ -154,6 +154,32 @@ svg { width: 20px; height: 20px; fill: currentColor; flex-shrink: 0; }
   font-weight: 600;
 }
 .chip.subtle { background: transparent; border-color: var(--border); color: var(--muted); }
+.chip.danger-chip { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+.folder-bar { padding-bottom: 4px; }
+.sheet-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 15px;
+  outline: none;
+}
+.folder-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: 10px;
+  max-width: calc(100% - 12px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .meta-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
 
 .ios-tip {

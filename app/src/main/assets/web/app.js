@@ -4,6 +4,10 @@
   const state = {
     allItems: [],
     filtered: [],
+    folders: [],
+    selectedFolder: '',
+    clientIp: '',
+    isolatedByIp: false,
     serverName: 'Main Hub',
     freeSpaceBytes: 0,
     filter: 'all',
@@ -16,7 +20,8 @@
     rotation: 0,
     zoomed: false,
     uploading: false,
-    pendingConfirm: null
+    pendingConfirm: null,
+    folderModalMode: 'create' // create | rename
   };
 
   const GRID_SIZES = ['108px', '148px', '210px'];
@@ -40,6 +45,15 @@
     selectModeBtn: $('selectModeBtn'),
     gridBtn: $('gridBtn'),
     refreshBtn: $('refreshBtn'),
+    folderChips: $('folderChips'),
+    newFolderBtn: $('newFolderBtn'),
+    renameFolderBtn: $('renameFolderBtn'),
+    deleteFolderBtn: $('deleteFolderBtn'),
+    folderModal: $('folderModal'),
+    folderModalTitle: $('folderModalTitle'),
+    folderNameInput: $('folderNameInput'),
+    folderCancelBtn: $('folderCancelBtn'),
+    folderSaveBtn: $('folderSaveBtn'),
     iosTip: $('iosTip'),
     dismissIosTip: $('dismissIosTip'),
     uploadPanel: $('uploadPanel'),
@@ -136,16 +150,54 @@
     }
   }
 
+  function itemKey(item) {
+    return `${item.folder || ''}::${item.name}`;
+  }
+
+  function renderFolders() {
+    let html = `<button class="chip ${state.selectedFolder === '' ? 'active' : ''}" data-folder="">All Folders</button>`;
+    for (const f of state.folders) {
+      const active = state.selectedFolder === f.name;
+      html += `<button class="chip ${active ? 'active' : ''}" data-folder="${escapeHtml(f.name)}">${escapeHtml(f.name)} (${f.itemCount})</button>`;
+    }
+    els.folderChips.innerHTML = html;
+    els.folderChips.querySelectorAll('.chip').forEach((btn) => {
+      btn.onclick = () => {
+        state.selectedFolder = btn.dataset.folder || '';
+        state.selected.clear();
+        loadMedia();
+      };
+    });
+    const inFolder = state.selectedFolder !== '';
+    els.renameFolderBtn.classList.toggle('hidden', !inFolder);
+    els.deleteFolderBtn.classList.toggle('hidden', !inFolder);
+  }
+
   async function loadMedia() {
     try {
-      const res = await fetch('/api/v1/media/list', { cache: 'no-store' });
+      const folderQuery = state.selectedFolder ? `?folder=${encodeURIComponent(state.selectedFolder)}` : '';
+      const [foldersRes, res] = await Promise.all([
+        fetch('/api/v1/folders', { cache: 'no-store' }),
+        fetch(`/api/v1/media/list${folderQuery}`, { cache: 'no-store' })
+      ]);
+      if (foldersRes.ok) {
+        const fData = await foldersRes.json();
+        state.folders = Array.isArray(fData.folders) ? fData.folders : [];
+        state.clientIp = fData.clientIp || '';
+        state.isolatedByIp = Boolean(fData.isolatedByIp);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       state.allItems = Array.isArray(data.items) ? data.items : [];
       state.serverName = data.serverName || 'Main Hub';
       state.freeSpaceBytes = data.freeSpaceBytes || 0;
+      state.clientIp = data.clientIp || state.clientIp;
+      state.isolatedByIp = Boolean(data.isolatedByIp ?? state.isolatedByIp);
       els.statusDot.classList.remove('offline');
-      els.statusText.textContent = `Live • ${state.serverName}`;
+      els.statusText.textContent = state.isolatedByIp && state.clientIp
+        ? `Private • ${state.clientIp}`
+        : `Live • ${state.serverName}`;
+      renderFolders();
       render();
     } catch (err) {
       els.statusDot.classList.add('offline');
@@ -213,10 +265,12 @@
       html += `<div class="date-header"><h2>${escapeHtml(label)}</h2><span>${items.length}</span></div>`;
       html += `<div class="grid">`;
       for (const item of items) {
-        const selected = state.selected.has(item.name);
+        const key = itemKey(item);
+        const selected = state.selected.has(key);
         html += `
-          <div class="tile ${selected ? 'selected' : ''}" data-idx="${globalIdx}" data-name="${escapeHtml(item.name)}">
+          <div class="tile ${selected ? 'selected' : ''}" data-idx="${globalIdx}" data-key="${escapeHtml(key)}">
             <img loading="lazy" src="${item.thumbUrl}" alt="${escapeHtml(item.name)}" />
+            ${item.folder && !state.selectedFolder && !state.selectMode ? `<div class="folder-tag">${escapeHtml(item.folder)}</div>` : ''}
             ${state.selectMode ? `<div class="check-circle">${selected ? `<svg viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>` : ''}</div>` : ''}
             ${item.isVideo ? `<div class="video-badge"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${formatBytes(item.sizeBytes)}</div>` : ''}
           </div>`;
@@ -229,9 +283,9 @@
     els.gallery.querySelectorAll('.tile').forEach((tile) => {
       tile.addEventListener('click', () => {
         const idx = Number(tile.dataset.idx);
-        const name = tile.dataset.name;
+        const key = tile.dataset.key;
         if (state.selectMode) {
-          toggleSelect(name);
+          toggleSelect(key);
         } else {
           openViewer(idx);
         }
@@ -290,6 +344,7 @@
       xhr.open('POST', '/api/v1/media/upload', true);
       xhr.setRequestHeader('X-Media-Id', mediaId);
       xhr.setRequestHeader('X-File-Name', safeName);
+      if (state.selectedFolder) xhr.setRequestHeader('X-Folder-Name', sanitizeHeaderFileName(state.selectedFolder));
       if (sha256) xhr.setRequestHeader('X-Expected-Sha256', sha256);
 
       xhr.upload.onprogress = (e) => {
@@ -351,6 +406,7 @@
         body: JSON.stringify({
           deviceName: 'iOS / Web Browser',
           deviceId: 'web-client',
+          folder: state.selectedFolder,
           items: manifests.map(({ file, ...m }) => m)
         })
       });
@@ -498,25 +554,35 @@
   }
 
   // Delete Flow
-  function askConfirmDelete(names) {
-    if (!names.length) return;
-    state.pendingConfirm = names;
-    els.confirmTitle.textContent = names.length === 1 ? 'Delete from Main Hub?' : `Delete ${names.length} items?`;
-    els.confirmMessage.textContent = names.length === 1
-      ? `"${names[0]}" will be permanently removed from the Main Hub vault.`
-      : `${names.length} selected items will be permanently removed from the Main Hub vault.`;
+  function askConfirmDelete(keys) {
+    if (!keys.length) return;
+    state.pendingConfirm = { type: 'media', keys };
+    els.confirmTitle.textContent = keys.length === 1 ? 'Delete from Main Hub?' : `Delete ${keys.length} items?`;
+    els.confirmMessage.textContent = keys.length === 1
+      ? `"${keys[0].split('::')[1]}" will be permanently removed from the Main Hub vault.`
+      : `${keys.length} selected items will be permanently removed from the Main Hub vault.`;
     els.confirmModal.classList.remove('hidden');
   }
 
-  async function deleteItemsFromHub(names) {
+  function askConfirmDeleteFolder(folderName) {
+    state.pendingConfirm = { type: 'folder', folderName };
+    els.confirmTitle.textContent = `Delete "${folderName}"?`;
+    els.confirmMessage.textContent = `This removes the folder "${folderName}" and all files inside it from the Main Hub.`;
+    els.confirmModal.classList.remove('hidden');
+  }
+
+  async function deleteItemsFromHub(keys) {
     let deleted = 0;
     let failed = 0;
-    for (const name of names) {
+    for (const key of keys) {
+      const [folder, ...rest] = key.split('::');
+      const name = rest.join('::');
+      const fq = folder ? `?folder=${encodeURIComponent(folder)}` : '';
       try {
-        const res = await fetch(`/api/v1/media/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        const res = await fetch(`/api/v1/media/${encodeURIComponent(name)}${fq}`, { method: 'DELETE' });
         if (res.ok) {
           deleted++;
-          state.selected.delete(name);
+          state.selected.delete(key);
         } else {
           failed++;
         }
@@ -526,17 +592,15 @@
     }
     showToast(failed === 0 ? `Deleted ${deleted} from Hub` : `Deleted ${deleted}, ${failed} failed`);
     els.infoSheet.classList.add('hidden');
-    if (state.viewerIndex >= 0) {
-      closeViewer();
-    }
+    if (state.viewerIndex >= 0) closeViewer();
     await loadMedia();
     if (state.selected.size === 0 && state.selectMode) setSelectMode(false);
   }
 
-  async function downloadBatch(names) {
-    showToast(`Starting ${names.length} download(s)…`);
-    for (const name of names) {
-      const item = state.allItems.find((i) => i.name === name);
+  async function downloadBatch(keys) {
+    showToast(`Starting ${keys.length} download(s)…`);
+    for (const key of keys) {
+      const item = state.allItems.find((i) => itemKey(i) === key);
       if (!item) continue;
       const a = document.createElement('a');
       a.href = item.downloadUrl;
@@ -593,11 +657,63 @@
     document.documentElement.style.setProperty('--grid-min', GRID_SIZES[state.gridIndex]);
   };
 
+  els.newFolderBtn.onclick = () => {
+    state.folderModalMode = 'create';
+    els.folderModalTitle.textContent = 'New Folder';
+    els.folderNameInput.value = '';
+    els.folderModal.classList.remove('hidden');
+    setTimeout(() => els.folderNameInput.focus(), 50);
+  };
+  els.renameFolderBtn.onclick = () => {
+    if (!state.selectedFolder) return;
+    state.folderModalMode = 'rename';
+    els.folderModalTitle.textContent = 'Rename Folder';
+    els.folderNameInput.value = state.selectedFolder;
+    els.folderModal.classList.remove('hidden');
+    setTimeout(() => els.folderNameInput.focus(), 50);
+  };
+  els.deleteFolderBtn.onclick = () => {
+    if (state.selectedFolder) askConfirmDeleteFolder(state.selectedFolder);
+  };
+  els.folderCancelBtn.onclick = () => els.folderModal.classList.add('hidden');
+  els.folderModal.onclick = (e) => { if (e.target === els.folderModal) els.folderModal.classList.add('hidden'); };
+  els.folderSaveBtn.onclick = async () => {
+    const name = els.folderNameInput.value.trim();
+    if (!name) return;
+    els.folderModal.classList.add('hidden');
+    try {
+      if (state.folderModalMode === 'create') {
+        const res = await fetch('/api/v1/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        state.selectedFolder = info.name;
+        showToast(`Created folder "${info.name}"`);
+      } else {
+        const res = await fetch(`/api/v1/folders/${encodeURIComponent(state.selectedFolder)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ newName: name })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        state.selectedFolder = info.name;
+        showToast(`Renamed to "${info.name}"`);
+      }
+      await loadMedia();
+    } catch (err) {
+      showToast(`Folder error: ${err.message}`);
+    }
+  };
+
   els.selectModeBtn.onclick = () => setSelectMode(!state.selectMode);
   els.cancelSelectBtn.onclick = () => setSelectMode(false);
   els.selectAllBtn.onclick = () => {
     if (state.selected.size === state.filtered.length) state.selected.clear();
-    else state.filtered.forEach((i) => state.selected.add(i.name));
+    else state.filtered.forEach((i) => state.selected.add(itemKey(i)));
     render();
   };
   els.batchDownloadBtn.onclick = () => downloadBatch(Array.from(state.selected));
@@ -612,23 +728,36 @@
   els.viewerInfoBtn.onclick = openInfoSheet;
   els.viewerDeleteBtn.onclick = () => {
     const item = state.filtered[state.viewerIndex];
-    if (item) askConfirmDelete([item.name]);
+    if (item) askConfirmDelete([itemKey(item)]);
   };
 
   els.infoCloseBtn.onclick = () => els.infoSheet.classList.add('hidden');
   els.infoSheet.onclick = (e) => { if (e.target === els.infoSheet) els.infoSheet.classList.add('hidden'); };
   els.infoDeleteBtn.onclick = () => {
     const item = state.filtered[state.viewerIndex];
-    if (item) askConfirmDelete([item.name]);
+    if (item) askConfirmDelete([itemKey(item)]);
   };
 
   els.confirmCancelBtn.onclick = () => { state.pendingConfirm = null; els.confirmModal.classList.add('hidden'); };
   els.confirmModal.onclick = (e) => { if (e.target === els.confirmModal) { state.pendingConfirm = null; els.confirmModal.classList.add('hidden'); } };
-  els.confirmOkBtn.onclick = () => {
-    const names = state.pendingConfirm || [];
+  els.confirmOkBtn.onclick = async () => {
+    const pending = state.pendingConfirm;
     state.pendingConfirm = null;
     els.confirmModal.classList.add('hidden');
-    deleteItemsFromHub(names);
+    if (!pending) return;
+    if (pending.type === 'folder') {
+      try {
+        const res = await fetch(`/api/v1/folders/${encodeURIComponent(pending.folderName)}?recursive=1`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(await res.text());
+        if (state.selectedFolder === pending.folderName) state.selectedFolder = '';
+        showToast(`Deleted folder "${pending.folderName}"`);
+        await loadMedia();
+      } catch (err) {
+        showToast(`Delete failed: ${err.message}`);
+      }
+    } else {
+      deleteItemsFromHub(pending.keys);
+    }
   };
 
   els.dismissIosTip.onclick = () => {

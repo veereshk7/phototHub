@@ -10,7 +10,12 @@ final class HubStore: ObservableObject {
         didSet { UserDefaults.standard.set(serverPort, forKey: Keys.serverPort) }
     }
     @Published var serverName: String = ""
+    @Published var clientIp: String = ""
+    @Published var isIsolatedByIp: Bool = false
     @Published var freeSpaceBytes: Int64 = 0
+    @Published var folders: [FolderInfo] = []
+    @Published var selectedFolder: String = "" // "" = All media
+    @Published var uploadFolder: String = "" // "" = root
     @Published var remoteItems: [RemoteMediaItem] = []
     @Published var isLoadingRemote: Bool = false
     @Published var remoteError: String?
@@ -58,7 +63,60 @@ final class HubStore: ObservableObject {
         serverHost = ""
         serverPort = 8989
         serverName = ""
+        folders = []
+        selectedFolder = ""
+        uploadFolder = ""
         remoteItems = []
+    }
+
+    func refreshFolders() async {
+        let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return }
+        if let resp = try? await api.fetchFolders(host: host, port: serverPort) {
+            folders = resp.folders
+            clientIp = resp.clientIp ?? clientIp
+            isIsolatedByIp = resp.isolatedByIp ?? isIsolatedByIp
+        }
+    }
+
+    func createFolder(name: String, selectForUpload: Bool = false) async -> Result<FolderInfo, Error> {
+        do {
+            let info = try await api.createFolder(host: serverHost, port: serverPort, name: name)
+            await refreshFolders()
+            if selectForUpload {
+                uploadFolder = info.name
+            } else {
+                selectedFolder = info.name
+                await refreshRemoteGallery()
+            }
+            return .success(info)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func renameFolder(oldName: String, newName: String) async -> Result<FolderInfo, Error> {
+        do {
+            let info = try await api.renameFolder(host: serverHost, port: serverPort, oldName: oldName, newName: newName)
+            if selectedFolder == oldName { selectedFolder = info.name }
+            if uploadFolder == oldName { uploadFolder = info.name }
+            await refreshRemoteGallery()
+            return .success(info)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func deleteFolder(name: String) async -> Result<Void, Error> {
+        do {
+            try await api.deleteFolder(host: serverHost, port: serverPort, name: name)
+            if selectedFolder == name { selectedFolder = "" }
+            if uploadFolder == name { uploadFolder = "" }
+            await refreshRemoteGallery()
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
     }
 
     func refreshRemoteGallery() async {
@@ -67,11 +125,14 @@ final class HubStore: ObservableObject {
 
         isLoadingRemote = true
         remoteError = nil
+        await refreshFolders()
         do {
-            let response = try await api.fetchMediaList(host: host, port: serverPort)
+            let response = try await api.fetchMediaList(host: host, port: serverPort, folder: selectedFolder)
             remoteItems = response.items
             serverName = response.serverName
             freeSpaceBytes = response.freeSpaceBytes
+            clientIp = response.clientIp ?? clientIp
+            isIsolatedByIp = response.isolatedByIp ?? isIsolatedByIp
         } catch {
             remoteError = error.localizedDescription
         }
@@ -136,7 +197,8 @@ final class HubStore: ObservableObject {
                 request: HandshakeRequest(
                     deviceName: UIDevice.current.name,
                     deviceId: UIDevice.current.identifierForVendor?.uuidString ?? "ios-client",
-                    items: manifests
+                    items: manifests,
+                    folder: uploadFolder
                 )
             )
 
@@ -160,7 +222,8 @@ final class HubStore: ObservableObject {
                         host: host,
                         port: serverPort,
                         item: manifest,
-                        fileURL: asset.fileURL
+                        fileURL: asset.fileURL,
+                        folder: uploadFolder
                     ) { sent, total, speed in
                         Task { @MainActor in
                             self.uploadProgress = total > 0 ? Double(sent) / Double(total) : 0
@@ -231,12 +294,17 @@ final class HubStore: ObservableObject {
         }
     }
 
-    func deleteRemoteItems(names: [String]) async -> (Int, Int) {
+    func deleteRemoteItems(_ items: [RemoteMediaItem]) async -> (Int, Int) {
         var deleted = 0
         var failed = 0
-        for name in names {
+        for item in items {
             do {
-                try await api.deleteRemoteMedia(host: serverHost, port: serverPort, fileName: name)
+                try await api.deleteRemoteMedia(
+                    host: serverHost,
+                    port: serverPort,
+                    fileName: item.name,
+                    folder: item.folder ?? ""
+                )
                 deleted += 1
             } catch {
                 failed += 1

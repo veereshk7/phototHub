@@ -7,6 +7,8 @@ struct SendView: View {
 
     @State private var connectionMode: Int = 0 // 0 = Auto, 1 = Manual
     @State private var showPicker: Bool = false
+    @State private var showNewFolderAlert: Bool = false
+    @State private var newFolderName: String = ""
 
     var body: some View {
         NavigationStack {
@@ -54,6 +56,18 @@ struct SendView: View {
                 if store.isConfigured && store.discovery.discoveredHubs.isEmpty {
                     connectionMode = 1
                 }
+                Task { await store.refreshFolders() }
+            }
+            .alert("New Folder", isPresented: $showNewFolderAlert) {
+                TextField("Folder name", text: $newFolderName)
+                Button("Create") {
+                    let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        _ = await store.createFolder(name: name, selectForUpload: true)
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
             }
             .sheet(isPresented: $showPicker) {
                 MultiPhotoPicker { assetIds in
@@ -163,6 +177,35 @@ struct SendView: View {
             }
 
             if store.isConfigured {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Upload Folder")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            folderChip(title: "No Folder", isSelected: store.uploadFolder.isEmpty) {
+                                store.uploadFolder = ""
+                            }
+                            ForEach(store.folders) { folder in
+                                folderChip(title: folder.name, isSelected: store.uploadFolder == folder.name) {
+                                    store.uploadFolder = folder.name
+                                }
+                            }
+                            Button {
+                                newFolderName = ""
+                                showNewFolderAlert = true
+                            } label: {
+                                Label("New Folder", systemImage: "folder.badge.plus")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color(.tertiarySystemBackground), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
                 Button(action: onOpenBrowse) {
                     Label("Browse & Download from Hub", systemImage: "photo.on.rectangle.angled")
                         .font(.subheadline.weight(.semibold))
@@ -175,6 +218,18 @@ struct SendView: View {
         }
         .padding()
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func folderChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(isSelected ? Color.blue : Color(.tertiarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var uploadCard: some View {

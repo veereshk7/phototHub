@@ -26,6 +26,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,9 +50,11 @@ import androidx.compose.material.icons.automirrored.outlined.SendToMobile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.ScreenLockLandscape
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -73,6 +77,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -122,6 +127,7 @@ import com.photohub.core.deletion.VerifiedTransferItem
 import com.photohub.core.discovery.DiscoveredHub
 import com.photohub.core.discovery.NsdPhoneBrowser
 import com.photohub.core.hub.HubController
+import com.photohub.core.model.FolderInfo
 import com.photohub.core.model.HandshakeRequest
 import com.photohub.core.model.MediaItemManifest
 import com.photohub.core.settings.AppPreferences
@@ -188,6 +194,7 @@ fun PhotoHubRootScreen(
     val deviceRole by appPreferences.deviceRole.collectAsState()
     val deviceName by appPreferences.deviceName.collectAsState()
     val lastServerIp by appPreferences.lastServerIp.collectAsState()
+    val isolateByClientIp by appPreferences.isolateByClientIp.collectAsState()
     val isHubRunning by hubController.isRunning.collectAsState()
     val localIp by hubController.localIp.collectAsState()
     val hubError by hubController.lastError.collectAsState()
@@ -479,6 +486,8 @@ fun PhotoHubRootScreen(
                             localIp = localIp,
                             hubPort = hubController.port,
                             vaultPath = hubController.storageDir.absolutePath,
+                            isolateByClientIp = isolateByClientIp,
+                            onIsolateByClientIpChange = { appPreferences.setIsolateByClientIp(it) },
                             onChangeRole = onChangeRole,
                             onSaveDeviceName = { appPreferences.setDeviceName(it) },
                             onOrientationModeChange = onSetOrientationMode,
@@ -516,6 +525,8 @@ fun PhotoHubRootScreen(
                             localIp = localIp,
                             hubPort = hubController.port,
                             vaultPath = hubController.storageDir.absolutePath,
+                            isolateByClientIp = isolateByClientIp,
+                            onIsolateByClientIpChange = { appPreferences.setIsolateByClientIp(it) },
                             onChangeRole = onChangeRole,
                             onSaveDeviceName = { appPreferences.setDeviceName(it) },
                             onOrientationModeChange = onSetOrientationMode,
@@ -546,6 +557,11 @@ fun PhoneSenderScreen(
     var selectedHub by remember { mutableStateOf<DiscoveredHub?>(null) }
     var connectionModeIndex by rememberSaveable { mutableIntStateOf(if (initialManualIp.isNotBlank()) 1 else 0) }
     var manualIp by rememberSaveable { mutableStateOf(initialManualIp) }
+
+    var availableFolders by remember { mutableStateOf<List<FolderInfo>>(emptyList()) }
+    var selectedUploadFolder by rememberSaveable { mutableStateOf("") }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderDraft by remember { mutableStateOf("") }
 
     var transferStatus by remember { mutableStateOf("Select your Main Hub and choose photos or videos to send.") }
     var isTransferring by remember { mutableStateOf(false) }
@@ -631,6 +647,9 @@ fun PhoneSenderScreen(
     LaunchedEffect(activeIp, activePort) {
         if (activeIp.isNotBlank()) {
             onTargetHubChanged(activeIp, activePort)
+            client.fetchFolders(activeIp, activePort).onSuccess { resp ->
+                availableFolders = resp.folders
+            }
         }
     }
 
@@ -699,7 +718,8 @@ fun PhoneSenderScreen(
                 request = HandshakeRequest(
                     deviceName = Build.MODEL,
                     deviceId = Build.ID,
-                    items = manifests
+                    items = manifests,
+                    folder = selectedUploadFolder
                 )
             )
 
@@ -728,6 +748,7 @@ fun PhoneSenderScreen(
                         port = activePort,
                         item = item,
                         contentUri = uri,
+                        folder = selectedUploadFolder,
                         onProgress = { sent, total, speedBytes ->
                             val speedMB = speedBytes / (1024f * 1024f)
                             currentSpeedText = "%.1f MB/s".format(speedMB)
@@ -953,6 +974,47 @@ fun PhoneSenderScreen(
                     }
 
                     if (activeIp.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Upload Folder",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = selectedUploadFolder.isEmpty(),
+                                    onClick = { selectedUploadFolder = "" },
+                                    label = { Text("No Folder") },
+                                    shape = CircleShape
+                                )
+                                availableFolders.forEach { folder ->
+                                    FilterChip(
+                                        selected = selectedUploadFolder == folder.name,
+                                        onClick = { selectedUploadFolder = folder.name },
+                                        leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text(folder.name) },
+                                        shape = CircleShape
+                                    )
+                                }
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        newFolderDraft = ""
+                                        showCreateFolderDialog = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("New Folder") },
+                                    shape = CircleShape
+                                )
+                            }
+                        }
+
                         FilledTonalButton(
                             onClick = onOpenRemoteGallery,
                             shape = CircleShape,
@@ -1237,5 +1299,46 @@ fun PhoneSenderScreen(
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderDraft,
+                    onValueChange = { newFolderDraft = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderDraft.isNotBlank() && activeIp.isNotBlank(),
+                    onClick = {
+                        val name = newFolderDraft.trim()
+                        showCreateFolderDialog = false
+                        coroutineScope.launch {
+                            client.createFolder(activeIp, activePort, name)
+                                .onSuccess { info ->
+                                    selectedUploadFolder = info.name
+                                    client.fetchFolders(activeIp, activePort).onSuccess { resp ->
+                                        availableFolders = resp.folders
+                                    }
+                                }
+                                .onFailure { err ->
+                                    statusBannerIsError = true
+                                    statusBannerText = "Could not create folder: ${err.message}"
+                                }
+                        }
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }

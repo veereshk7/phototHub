@@ -52,6 +52,15 @@
     <button id="clearSearchBtn" class="text-btn">Clear</button>
   </div>
 
+  <div id="folderBar" class="toolbar folder-bar">
+    <div id="folderChips" class="chips" aria-label="Folders"></div>
+    <div class="toolbar-right">
+      <button id="renameFolderBtn" class="chip subtle hidden">Rename</button>
+      <button id="deleteFolderBtn" class="chip subtle danger-chip hidden">Delete</button>
+      <button id="newFolderBtn" class="chip subtle">+ Folder</button>
+    </div>
+  </div>
+
   <section class="toolbar">
     <div class="chips" role="tablist" aria-label="Media filter">
       <button class="chip active" data-filter="all">All</button>
@@ -171,6 +180,19 @@
       <div class="sheet-actions">
         <button id="confirmCancelBtn" class="pill-btn subtle">Cancel</button>
         <button id="confirmOkBtn" class="pill-btn danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Folder Name Sheet -->
+  <div id="folderModal" class="sheet-backdrop hidden">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <h3 id="folderModalTitle">New Folder</h3>
+      <input id="folderNameInput" class="sheet-input" type="text" maxlength="60" placeholder="Enter folder name…" autocomplete="off" />
+      <div class="sheet-actions">
+        <button id="folderCancelBtn" class="pill-btn subtle">Cancel</button>
+        <button id="folderSaveBtn" class="pill-btn">Save</button>
       </div>
     </div>
   </div>

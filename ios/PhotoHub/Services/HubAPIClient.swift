@@ -63,8 +63,74 @@ final class HubAPIClient {
         }
     }
 
-    func fetchMediaList(host: String, port: Int) async throws -> RemoteMediaListResponse {
-        guard let url = URL(string: "http://\(host):\(port)/api/v1/media/list") else {
+    func fetchFolders(host: String, port: Int) async throws -> FolderListResponse {
+        guard let url = URL(string: "http://\(host):\(port)/api/v1/folders") else {
+            throw HubAPIError.invalidURL
+        }
+        let (data, response) = try await session.data(from: url)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw HubAPIError.badStatus(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(FolderListResponse.self, from: data)
+    }
+
+    func createFolder(host: String, port: Int, name: String) async throws -> FolderInfo {
+        guard let url = URL(string: "http://\(host):\(port)/api/v1/folders") else {
+            throw HubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(CreateFolderRequest(name: name))
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw HubAPIError.badStatus(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(FolderInfo.self, from: data)
+    }
+
+    func renameFolder(host: String, port: Int, oldName: String, newName: String) async throws -> FolderInfo {
+        let encoded = oldName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? oldName
+        guard let url = URL(string: "http://\(host):\(port)/api/v1/folders/\(encoded)") else {
+            throw HubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(RenameFolderRequest(newName: newName))
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw HubAPIError.badStatus(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(FolderInfo.self, from: data)
+    }
+
+    func deleteFolder(host: String, port: Int, name: String) async throws {
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        guard let url = URL(string: "http://\(host):\(port)/api/v1/folders/\(encoded)?recursive=1") else {
+            throw HubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw HubAPIError.badStatus(code, String(data: data, encoding: .utf8) ?? "")
+        }
+    }
+
+    func fetchMediaList(host: String, port: Int, folder: String = "") async throws -> RemoteMediaListResponse {
+        var urlString = "http://\(host):\(port)/api/v1/media/list"
+        if !folder.isEmpty {
+            let encoded = folder.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? folder
+            urlString += "?folder=\(encoded)"
+        }
+        guard let url = URL(string: urlString) else {
             throw HubAPIError.invalidURL
         }
         let (data, response) = try await session.data(from: url)
@@ -97,6 +163,7 @@ final class HubAPIClient {
         port: Int,
         item: MediaItemManifest,
         fileURL: URL,
+        folder: String = "",
         onProgress: @escaping (Int64, Int64, Double) -> Void
     ) async throws -> UploadAck {
         guard let url = URL(string: "http://\(host):\(port)/api/v1/media/upload") else {
@@ -112,6 +179,9 @@ final class HubAPIClient {
         request.setValue(item.id, forHTTPHeaderField: "X-Media-Id")
         request.setValue(safeHeaderName, forHTTPHeaderField: "X-File-Name")
         request.setValue(sha256, forHTTPHeaderField: "X-Expected-Sha256")
+        if !folder.isEmpty {
+            request.setValue(Self.asciiSafeFileName(folder), forHTTPHeaderField: "X-Folder-Name")
+        }
         request.timeoutInterval = 600
 
         let delegate = UploadProgressDelegate(onProgress: onProgress)
@@ -123,9 +193,14 @@ final class HubAPIClient {
         return try JSONDecoder().decode(UploadAck.self, from: data)
     }
 
-    func deleteRemoteMedia(host: String, port: Int, fileName: String) async throws {
+    func deleteRemoteMedia(host: String, port: Int, fileName: String, folder: String = "") async throws {
         let encoded = fileName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fileName
-        guard let url = URL(string: "http://\(host):\(port)/api/v1/media/\(encoded)") else {
+        var urlString = "http://\(host):\(port)/api/v1/media/\(encoded)"
+        if !folder.isEmpty {
+            let fq = folder.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? folder
+            urlString += "?folder=\(fq)"
+        }
+        guard let url = URL(string: urlString) else {
             throw HubAPIError.invalidURL
         }
         var request = URLRequest(url: url)

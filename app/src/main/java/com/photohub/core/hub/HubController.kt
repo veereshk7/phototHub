@@ -98,6 +98,7 @@ class HubController(
                 port = port,
                 storageDirectory = storageDir,
                 serverNameProvider = { appPreferences.deviceName.value },
+                isolateByIpProvider = { appPreferences.isolateByClientIp.value },
                 webAssetReader = { assetName ->
                     runCatching {
                         appContext.assets.open("web/$assetName").use { it.readBytes() }
@@ -108,6 +109,9 @@ class HubController(
                 },
                 onMediaDeleted = { file ->
                     mediaScanner.removeMedia(file)
+                },
+                onVaultChanged = {
+                    mediaScanner.scanVault()
                 }
             )
             server.start()
