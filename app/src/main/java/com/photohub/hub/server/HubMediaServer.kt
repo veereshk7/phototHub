@@ -125,20 +125,35 @@ class HubMediaServer(
                 get("/api/v1/folders") {
                     val (clientIp, isolated, clientRoot) = resolveClientScope(call)
                     val folders = withContext(Dispatchers.IO) {
-                        if (!clientRoot.exists()) return@withContext emptyList<FolderInfo>()
-                        (clientRoot.listFiles() ?: emptyArray())
-                            .filter { dir ->
-                                dir.isDirectory && !( !isolated && dir.name == CLIENTS_DIR_NAME )
-                            }
-                            .sortedBy { it.name.lowercase(Locale.ROOT) }
-                            .map { dir ->
-                                val media = listMediaFilesInDir(dir)
-                                FolderInfo(
-                                    name = dir.name,
-                                    itemCount = media.size,
-                                    totalBytes = media.sumOf { it.length() }
+                        val list = mutableListOf<FolderInfo>()
+                        if (clientRoot.exists()) {
+                            (clientRoot.listFiles() ?: emptyArray())
+                                .filter { dir ->
+                                    dir.isDirectory && !(!isolated && dir.name == CLIENTS_DIR_NAME)
+                                }
+                                .sortedBy { it.name.lowercase(Locale.ROOT) }
+                                .mapTo(list) { dir ->
+                                    val media = listMediaFilesInDir(dir)
+                                    FolderInfo(
+                                        name = dir.name,
+                                        itemCount = media.size,
+                                        totalBytes = media.sumOf { it.length() }
+                                    )
+                                }
+                        }
+                        if (isolated) {
+                            val legacy = listMediaFilesInDir(storageDirectory)
+                            if (legacy.isNotEmpty()) {
+                                list.add(
+                                    FolderInfo(
+                                        name = SHARED_FOLDER_NAME,
+                                        itemCount = legacy.size,
+                                        totalBytes = legacy.sumOf { it.length() }
+                                    )
                                 )
                             }
+                        }
+                        list
                     }
                     call.respond(
                         FolderListResponse(
@@ -243,11 +258,12 @@ class HubMediaServer(
                     }
                 }
 
-                // --- Remote Gallery Listing (Scoped to client IP + optional ?folder=) ---
+                // --- Remote Gallery Listing (Client's private files + pre-update Shared root files) ---
                 get("/api/v1/media/list") {
                     val (clientIp, isolated, clientRoot) = resolveClientScope(call)
                     val rawFolder = call.request.queryParameters["folder"]?.trim().orEmpty()
-                    val selectedFolder = if (rawFolder.isNotEmpty() && rawFolder != ROOT_FOLDER_TOKEN) {
+                    val isSharedFilter = isolated && rawFolder.equals(SHARED_FOLDER_NAME, ignoreCase = true)
+                    val selectedFolder = if (rawFolder.isNotEmpty() && rawFolder != ROOT_FOLDER_TOKEN && !isSharedFilter) {
                         sanitizeFolderName(rawFolder) ?: run {
                             call.respond(HttpStatusCode.BadRequest, "Invalid folder parameter")
                             return@get
@@ -255,25 +271,33 @@ class HubMediaServer(
                     } else ""
 
                     val scopedPairs = withContext(Dispatchers.IO) {
-                        if (!clientRoot.exists()) return@withContext emptyList<Pair<String, File>>()
                         when {
+                            isSharedFilter -> {
+                                listMediaFilesInDir(storageDirectory).map { SHARED_FOLDER_NAME to it }
+                            }
                             rawFolder == ROOT_FOLDER_TOKEN -> {
-                                listMediaFilesInDir(clientRoot).map { "" to it }
+                                if (!clientRoot.exists()) emptyList() else listMediaFilesInDir(clientRoot).map { "" to it }
                             }
                             selectedFolder.isNotEmpty() -> {
                                 val dir = File(clientRoot, selectedFolder)
-                                if (isInside(dir, clientRoot) && dir.exists() && dir.isDirectory) {
+                                if (clientRoot.exists() && isInside(dir, clientRoot) && dir.exists() && dir.isDirectory) {
                                     listMediaFilesInDir(dir).map { selectedFolder to it }
                                 } else emptyList()
                             }
                             else -> {
                                 buildList {
-                                    listMediaFilesInDir(clientRoot).forEach { add("" to it) }
-                                    (clientRoot.listFiles() ?: emptyArray())
-                                        .filter { it.isDirectory && !( !isolated && it.name == CLIENTS_DIR_NAME ) }
-                                        .forEach { dir ->
-                                            listMediaFilesInDir(dir).forEach { add(dir.name to it) }
-                                        }
+                                    if (clientRoot.exists()) {
+                                        listMediaFilesInDir(clientRoot).forEach { add("" to it) }
+                                        (clientRoot.listFiles() ?: emptyArray())
+                                            .filter { it.isDirectory && !(!isolated && it.name == CLIENTS_DIR_NAME) }
+                                            .forEach { dir ->
+                                                listMediaFilesInDir(dir).forEach { add(dir.name to it) }
+                                            }
+                                    }
+                                    // Include pre-privacy root files as read-only Shared items
+                                    if (isolated) {
+                                        listMediaFilesInDir(storageDirectory).forEach { add(SHARED_FOLDER_NAME to it) }
+                                    }
                                 }.sortedByDescending { it.second.lastModified() }
                             }
                         }
@@ -309,14 +333,14 @@ class HubMediaServer(
                     )
                 }
 
-                // Thumbnail endpoint (strictly inside client's IP bucket + optional ?folder=)
+                // Thumbnail endpoint (client's IP bucket or read-only Shared legacy root)
                 get("/api/v1/media/{fileName}/thumb") {
-                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val (_, isolated, clientRoot) = resolveClientScope(call)
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@get
                     }
-                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
+                    val target = resolveSafeReadableFile(clientRoot, isolated, call.request.queryParameters["folder"], raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@get
                     }
@@ -332,12 +356,12 @@ class HubMediaServer(
 
                 // Streaming & Download endpoint with HTTP Range (206 Partial Content) support
                 get("/api/v1/media/{fileName}") {
-                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val (_, isolated, clientRoot) = resolveClientScope(call)
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@get
                     }
-                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
+                    val target = resolveSafeReadableFile(clientRoot, isolated, call.request.queryParameters["folder"], raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@get
                     }
@@ -392,14 +416,19 @@ class HubMediaServer(
                     }
                 }
 
-                // Delete an item (strictly inside client's IP bucket + optional ?folder=)
+                // Delete an item (strictly inside client's IP bucket; blocks deleting Shared legacy files)
                 delete("/api/v1/media/{fileName}") {
-                    val (_, _, clientRoot) = resolveClientScope(call)
+                    val (_, isolated, clientRoot) = resolveClientScope(call)
+                    val rawFolder = call.request.queryParameters["folder"]
+                    if (isolated && rawFolder?.trim().equals(SHARED_FOLDER_NAME, ignoreCase = true)) {
+                        call.respond(HttpStatusCode.Forbidden, "Shared pre-update files can only be deleted from the Main Hub tablet")
+                        return@delete
+                    }
                     val raw = call.parameters["fileName"] ?: run {
                         call.respond(HttpStatusCode.BadRequest, "Missing fileName")
                         return@delete
                     }
-                    val target = resolveSafeClientFile(clientRoot, call.request.queryParameters["folder"], raw) ?: run {
+                    val target = resolveSafeClientFile(clientRoot, rawFolder, raw) ?: run {
                         call.respond(HttpStatusCode.NotFound, "File not found")
                         return@delete
                     }
@@ -591,6 +620,7 @@ class HubMediaServer(
             cleaned == ".." ||
             cleaned == ROOT_FOLDER_TOKEN ||
             cleaned.equals(CLIENTS_DIR_NAME, ignoreCase = true) ||
+            cleaned.equals(SHARED_FOLDER_NAME, ignoreCase = true) ||
             cleaned.contains('/') ||
             cleaned.contains('\\') ||
             cleaned.contains("..")
@@ -615,6 +645,28 @@ class HubMediaServer(
                     validExtensions.contains(file.extension.lowercase(Locale.ROOT))
             }
             .sortedByDescending { it.lastModified() }
+    }
+
+    private fun resolveSafeReadableFile(
+        clientRoot: File,
+        isolated: Boolean,
+        rawFolder: String?,
+        rawFileName: String
+    ): File? {
+        if (isolated && rawFolder?.trim().equals(SHARED_FOLDER_NAME, ignoreCase = true)) {
+            val decodedFile = try {
+                URLDecoder.decode(rawFileName, "UTF-8")
+            } catch (_: Exception) {
+                rawFileName
+            }
+            val safeName = File(decodedFile).name
+            if (safeName.isBlank() || safeName == "." || safeName == "..") return null
+            val candidate = File(storageDirectory, safeName)
+            // Direct child of vault root only — never exposes clients/<other_ip>/
+            if (candidate.canonicalFile.parentFile?.canonicalPath != storageDirectory.canonicalPath) return null
+            return if (candidate.exists() && candidate.isFile) candidate else null
+        }
+        return resolveSafeClientFile(clientRoot, rawFolder, rawFileName)
     }
 
     private fun resolveSafeClientFile(clientRoot: File, rawFolder: String?, rawFileName: String): File? {
@@ -744,5 +796,6 @@ class HubMediaServer(
     companion object {
         private const val CLIENTS_DIR_NAME = "clients"
         private const val ROOT_FOLDER_TOKEN = "__root__"
+        private const val SHARED_FOLDER_NAME = "Shared"
     }
 }

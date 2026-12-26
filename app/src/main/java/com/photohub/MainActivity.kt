@@ -700,7 +700,8 @@ fun PhoneSenderScreen(
         if (activeIp.isNotBlank()) {
             onTargetHubChanged(activeIp, activePort)
             client.fetchFolders(activeIp, activePort).onSuccess { resp ->
-                availableFolders = resp.folders
+                // Exclude read-only "Shared" legacy folder from upload destinations
+                availableFolders = resp.folders.filterNot { it.name.equals("Shared", ignoreCase = true) }
             }
         }
     }
