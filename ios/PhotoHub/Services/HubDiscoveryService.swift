@@ -7,7 +7,7 @@ final class HubDiscoveryService: ObservableObject {
     @Published var isSearching: Bool = false
 
     private var browser: NWBrowser?
-    private let queue = DispatchQueue(label: "com.photohub.ios.bonjour")
+    private nonisolated let queue = DispatchQueue(label: "com.photohub.ios.bonjour")
 
     func start() {
         guard browser == nil else { return }
@@ -59,7 +59,7 @@ final class HubDiscoveryService: ObservableObject {
         isSearching = false
     }
 
-    private func resolveService(name: String, type: String, domain: String) {
+    private nonisolated func resolveService(name: String, type: String, domain: String) {
         let endpoint = NWEndpoint.service(name: name, type: type, domain: domain, interface: nil)
         let params = NWParameters.tcp
         params.requiredInterfaceType = .wifi
@@ -103,7 +103,7 @@ final class HubDiscoveryService: ObservableObject {
         }
     }
 
-    private static func cleanHostString(_ host: NWEndpoint.Host) -> String {
+    private nonisolated static func cleanHostString(_ host: NWEndpoint.Host) -> String {
         switch host {
         case .ipv4(let addr):
             return "\(addr)".components(separatedBy: "%").first ?? "\(addr)"
