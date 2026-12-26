@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PhotoHub" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0f1319" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f6f8fc" media="(prefers-color-scheme: light)" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>PhotoHub</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-box">
+      <div class="drop-title">Drop photos &amp; videos</div>
+      <div class="drop-sub">Upload directly to Main Hub</div>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon.svg" alt="" class="brand-icon" />
+      <div class="brand-text">
+        <div class="brand-title">PhotoHub</div>
+        <div id="serverStatus" class="brand-sub">
+          <span class="dot"></span>
+          <span id="serverStatusText">Connecting…</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="searchToggleBtn" class="icon-btn" title="Search" aria-label="Search">
+        <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 5 1.49-1.49-5-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+      </button>
+      <button id="uploadBtn" class="primary-pill">
+        <svg viewBox="0 0 24 24"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
+        <span>Upload</span>
+      </button>
+      <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden />
+    </div>
+  </header>
+
+  <div id="searchBar" class="search-bar hidden">
+    <input id="searchInput" type="search" placeholder="Search by file name…" autocomplete="off" />
+    <button id="clearSearchBtn" class="text-btn">Clear</button>
+  </div>
+
+  <section class="toolbar">
+    <div class="chips" role="tablist" aria-label="Media filter">
+      <button class="chip active" data-filter="all">All</button>
+      <button class="chip" data-filter="photos">Photos</button>
+      <button class="chip" data-filter="videos">Videos</button>
+    </div>
+
+    <div class="toolbar-right">
+      <span id="vaultMeta" class="meta-label"></span>
+      <button id="sortBtn" class="chip subtle" title="Change sort order">Newest</button>
+      <button id="selectModeBtn" class="chip subtle">Select</button>
+      <button id="gridBtn" class="icon-btn" title="Change grid size" aria-label="Change grid size">
+        <svg viewBox="0 0 24 24"><path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"/></svg>
+      </button>
+      <button id="refreshBtn" class="icon-btn" title="Refresh" aria-label="Refresh">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <div id="iosTip" class="ios-tip hidden">
+    <span>Tip: Tap <strong>Share</strong> → <strong>Add to Home Screen</strong> to use PhotoHub like an app.</span>
+    <button id="dismissIosTip" class="text-btn">Got it</button>
+  </div>
+
+  <section id="uploadPanel" class="upload-panel hidden">
+    <div class="upload-row">
+      <strong id="uploadTitle">Uploading…</strong>
+      <span id="uploadCounter" class="meta-label">0 / 0</span>
+    </div>
+    <div class="progress-track">
+      <div id="uploadProgressFill" class="progress-fill"></div>
+    </div>
+    <div class="upload-row">
+      <span id="uploadDetail" class="meta-label"></span>
+      <span id="uploadSpeed" class="speed-pill"></span>
+    </div>
+  </section>
+
+  <main id="gallery" class="gallery" aria-live="polite"></main>
+
+  <div id="selectionBar" class="selection-bar hidden">
+    <span id="selectionCount" class="selection-count">0 selected</span>
+    <div class="selection-actions">
+      <button id="selectAllBtn" class="text-btn">All</button>
+      <button id="batchDownloadBtn" class="pill-btn">Download</button>
+      <button id="batchDeleteBtn" class="pill-btn danger">Delete</button>
+      <button id="cancelSelectBtn" class="text-btn">Done</button>
+    </div>
+  </div>
+
+  <!-- Full-screen Streaming Viewer -->
+  <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="Media viewer">
+    <div id="viewerTop" class="viewer-top">
+      <button id="viewerCloseBtn" class="viewer-icon-btn" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div class="viewer-title-wrap">
+        <div id="viewerName" class="viewer-name"></div>
+        <div id="viewerMeta" class="viewer-meta"></div>
+      </div>
+      <button id="viewerInfoBtn" class="viewer-icon-btn" aria-label="Info">
+        <svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"/></svg>
+      </button>
+    </div>
+
+    <div id="viewerStage" class="viewer-stage"></div>
+
+    <div id="viewerBottom" class="viewer-bottom">
+      <div class="viewer-pill">
+        <button id="prevBtn" class="viewer-icon-btn" aria-label="Previous">
+          <svg viewBox="0 0 24 24"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+        </button>
+        <span id="viewerCounter" class="viewer-counter">1 / 1</span>
+        <button id="nextBtn" class="viewer-icon-btn" aria-label="Next">
+          <svg viewBox="0 0 24 24"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+        </button>
+        <span class="divider"></span>
+        <button id="rotateBtn" class="viewer-icon-btn" title="Rotate 90°" aria-label="Rotate">
+          <svg viewBox="0 0 24 24"><path d="M15.55 5.55 11 1v3.07A8 8 0 0 0 4 12a8 8 0 0 0 6 7.74v-2.06A6 6 0 0 1 6 12a6 6 0 0 1 5-5.91V10l4.55-4.45zM19.93 11a7.9 7.9 0 0 0-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47h2.02zM13 17.9v2.02c1.39-.17 2.74-.71 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03zm3.89-2.42 1.42 1.41c.9-1.16 1.45-2.5 1.62-3.89h-2.02c-.14.87-.48 1.72-1.02 2.48z"/></svg>
+        </button>
+        <button id="zoomBtn" class="viewer-icon-btn" title="Zoom" aria-label="Zoom">
+          <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 5 1.49-1.49-5-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zm2.5-4h-2v2H9v-2H7V9h2V7h1v2h2v1z"/></svg>
+        </button>
+        <button id="shareBtn" class="viewer-icon-btn hidden" title="Share / Save to Photos" aria-label="Share">
+          <svg viewBox="0 0 24 24"><path d="M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h3v2H6v11h12V10h-3V8h3a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <a id="downloadLink" class="viewer-icon-btn primary" download aria-label="Download">
+          <svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm14-9h-4V3H9v8H5l7 7 7-7z"/></svg>
+        </a>
+        <button id="viewerDeleteBtn" class="viewer-icon-btn danger-icon" title="Delete from Main Hub" aria-label="Delete">
+          <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Info Bottom Sheet -->
+  <div id="infoSheet" class="sheet-backdrop hidden">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <h3>Media Information</h3>
+      <div id="infoBody" class="info-list"></div>
+      <div class="sheet-actions">
+        <button id="infoDeleteBtn" class="pill-btn danger">Delete from Hub</button>
+        <button id="infoCloseBtn" class="pill-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Delete Modal -->
+  <div id="confirmModal" class="sheet-backdrop hidden">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <h3 id="confirmTitle">Delete from Main Hub?</h3>
+      <p id="confirmMessage" class="sheet-desc"></p>
+      <div class="sheet-actions">
+        <button id="confirmCancelBtn" class="pill-btn subtle">Cancel</button>
+        <button id="confirmOkBtn" class="pill-btn danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

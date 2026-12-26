@@ -1,0 +1,18 @@
+{
+  "name": "PhotoHub",
+  "short_name": "PhotoHub",
+  "description": "Local Wi-Fi Photo & Video Vault Client",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0F1319",
+  "theme_color": "#1557B0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
